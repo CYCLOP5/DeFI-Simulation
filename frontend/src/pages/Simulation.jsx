@@ -57,7 +57,90 @@ function TabBtn({ active, onClick, icon: Icon, label }) {
 }
 
 /* ── Slider Input ──────────────────────────────────────────────── */
+// function Slider({ label, value, onChange, min, max, step = 0.01, suffix = "", description }) {
+//   return (
+//     <div className="space-y-1.5">
+//       <div className="flex items-center justify-between">
+//         <div className="flex items-center gap-1.5 group relative">
+//           <span className="text-[11px] text-text-secondary uppercase tracking-wider font-[family-name:var(--font-mono)]">
+//             {label}
+//           </span>
+//           {description && (
+//             <>
+//               <Info className="w-3 h-3 text-text-muted cursor-help opacity-60 hover:opacity-100 transition-opacity" />
+//               <div className="absolute left-0 bottom-full mb-2 w-48 p-2 glass-bright rounded-lg text-xs text-text-secondary shadow-xl hidden group-hover:block z-50 pointer-events-none">
+//                 {description}
+//               </div>
+//             </>
+//           )}
+//         </div>
+//         <span className="text-xs text-white font-[family-name:var(--font-mono)] font-bold">
+//           {typeof value === "number" ? value.toFixed(step < 0.1 ? 2 : 0) : value}
+//           {suffix}
+//         </span>
+//       </div>
+//       <input
+//         type="range"
+//         min={min}
+//         max={max}
+//         step={step}
+//         value={value}
+//         onChange={(e) => onChange(parseFloat(e.target.value))}
+//         className="w-full h-1.5 rounded-full appearance-none cursor-pointer
+//           bg-gradient-to-r from-stability-green/30 to-crisis-red/30
+//           [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:h-4
+//           [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:rounded-full
+//           [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:shadow-md
+//           [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-stability-green"
+//       />
+//     </div>
+//   );
+// }
+
+
+
+// New Slider 21st Feb
+/* ── Slider Input with Keyboard Support & Auto-Clamping ────────────────────────── */
 function Slider({ label, value, onChange, min, max, step = 0.01, suffix = "", description }) {
+  const [inputValue, setInputValue] = useState(value);
+
+  useEffect(() => {
+    setInputValue(value);
+  }, [value]);
+
+  const handleInputChange = (e) => {
+    const val = e.target.value;
+    setInputValue(val); // Update local text state to allow typing
+
+    const parsed = parseFloat(val);
+    if (!isNaN(parsed)) {
+      // Immediately send the "clamped" value to the simulation engine
+      const clamped = Math.min(Math.max(parsed, min), max);
+      onChange(clamped);
+    }
+  };
+
+  const handleBlur = () => {
+    const parsed = parseFloat(inputValue);
+    // If the input exceeds the max, strictly replace the field text with the max value
+    if (parsed > max) {
+      setInputValue(max);
+      onChange(max);
+    } else if (parsed < min) {
+      setInputValue(min);
+      onChange(min);
+    } else if (isNaN(parsed)) {
+      setInputValue(value); // Revert to last valid state if input is empty/garbage
+    }
+  };
+
+  const handleKeyDown = (e) => {
+    if (e.key === "Enter") {
+      handleBlur(); // Force the "replace with max" check on Enter key
+      e.currentTarget.blur();
+    }
+  };
+
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between">
@@ -74,11 +157,23 @@ function Slider({ label, value, onChange, min, max, step = 0.01, suffix = "", de
             </>
           )}
         </div>
-        <span className="text-xs text-white font-[family-name:var(--font-mono)] font-bold">
-          {typeof value === "number" ? value.toFixed(step < 0.1 ? 2 : 0) : value}
-          {suffix}
-        </span>
+
+        <div className="flex items-center gap-1 bg-white/[0.04] border border-white/10 rounded px-1.5 py-0.5 focus-within:border-stability-green/50 transition-colors">
+          <input
+            type="number"
+            min={min}
+            max={max}
+            step={step}
+            value={inputValue}
+            onChange={handleInputChange}
+            onBlur={handleBlur}       /* Triggers the replacement when clicking away */
+            onKeyDown={handleKeyDown} /* Triggers the replacement on Enter */
+            className="w-12 bg-transparent text-xs text-white font-[family-name:var(--font-mono)] font-bold text-right outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+          />
+          <span className="text-[10px] text-text-muted font-bold">{suffix}</span>
+        </div>
       </div>
+
       <input
         type="range"
         min={min}
