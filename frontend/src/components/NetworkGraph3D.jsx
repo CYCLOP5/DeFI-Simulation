@@ -52,9 +52,6 @@ const NetworkGraph3D = forwardRef(function NetworkGraph3D({
 }, ref) {
   const fgRef = useRef();
   const [mounted, setMounted] = useState(false);
-<<<<<<< HEAD
-  const [explainedEdges, setExplainedEdges] = useState(new Set());
-=======
 
   /* -- Contagion state lives in refs to avoid triggering enriched/nodeThreeObject -- */
   const contagionActiveRef = useRef(contagionActiveProp);
@@ -123,7 +120,6 @@ const NetworkGraph3D = forwardRef(function NetworkGraph3D({
     applyContagionVisuals();
   }, [contagionActiveProp, contagionSetProp, contagionLinksProp, applyContagionVisuals]);
 
->>>>>>> 9b3795e99e29af53b601b1b1466aa79a398ee453
   useEffect(() => { setMounted(true); }, []);
 
   /* -- Geometry cache ------------------------------------------------ */
@@ -149,7 +145,6 @@ const NetworkGraph3D = forwardRef(function NetworkGraph3D({
     // 3. Collapse remaining safe peripherals into a single summary node
     const PERIPHERY_RISK_FLOOR = 0.15;
 
-<<<<<<< HEAD
     const riskOf = (n) => n.gnn_risk_score ?? n.risk_score ?? 0;
 
     // Build adjacency lookup from links (needed before filtering)
@@ -161,28 +156,6 @@ const NetworkGraph3D = forwardRef(function NetworkGraph3D({
       if (!neighborIds.has(t)) neighborIds.set(t, new Set());
       neighborIds.get(s).add(t);
       neighborIds.get(t).add(s);
-=======
-    // Cap # of nodes, prioritising high-risk *connected* protocols.
-    // Disconnected nodes (0 edges) float to the outer void, so exclude
-    // them from the cap selection to keep the graph tight and readable.
-    if (maxNodes < allNodes.length || allNodes.length > NODE_HARD_CAP) {
-      const cap = Math.min(maxNodes, NODE_HARD_CAP);
-
-      // build set of nodes that have at least one edge
-      const linkedIds = new Set();
-      for (const l of allLinks) {
-        linkedIds.add(l.source?.id ?? l.source);
-        linkedIds.add(l.target?.id ?? l.target);
-      }
-
-      const connected = allNodes.filter((n) => linkedIds.has(n.id));
-      const sorted = [...connected].sort((a, b) => (b.gnn_risk_score ?? b.risk_score ?? 0) - (a.gnn_risk_score ?? a.risk_score ?? 0));
-      pickedNodes = sorted.slice(0, cap);
-      kept = new Set(pickedNodes.map((n) => n.id));
-    } else {
-      pickedNodes = allNodes;
-      kept = null;
->>>>>>> 9b3795e99e29af53b601b1b1466aa79a398ee453
     }
 
     // Phase 1: unconditionally keep important nodes
@@ -372,29 +345,6 @@ const NetworkGraph3D = forwardRef(function NetworkGraph3D({
     const src = link.source?.id ?? link.source;
     const tgt = link.target?.id ?? link.target;
     const key = `${src}-${tgt}`;
-<<<<<<< HEAD
-    const revKey = `${tgt}-${src}`;
-
-    // GNNExplainer highlight: explained edges glow red
-    if (explainedEdges.has(key) || explainedEdges.has(revKey)) {
-      return "rgba(255,42,109,0.85)";
-    }
-
-    const cp = link.contagion_potential ?? 0;
-    if (cp > 0.7) return "rgba(255,42,109,0.5)";
-    if (cp > 0.4) return "rgba(255,140,0,0.35)";
-    return particleFilter.has(key) ? "rgba(50,224,196,0.25)" : "rgba(50,224,196,0.08)";
-  }, [particleFilter, explainedEdges]);
-
-  const linkWidth = useCallback((link) => {
-    const src = link.source?.id ?? link.source;
-    const tgt = link.target?.id ?? link.target;
-    const key = `${src}-${tgt}`;
-    const revKey = `${tgt}-${src}`;
-    if (explainedEdges.has(key) || explainedEdges.has(revKey)) return 1.8;
-    return 0.4;
-  }, [explainedEdges]);
-=======
     const keyRev = `${tgt}-${src}`;
     const active = contagionActiveRef.current;
     const cLinks = contagionLinksRef.current;
@@ -421,7 +371,6 @@ const NetworkGraph3D = forwardRef(function NetworkGraph3D({
     }
     return 0.4;
   }, []);
->>>>>>> 9b3795e99e29af53b601b1b1466aa79a398ee453
 
   const linkParticles = useCallback((link) => {
     const src = link.source?.id ?? link.source;
@@ -496,28 +445,8 @@ const NetworkGraph3D = forwardRef(function NetworkGraph3D({
       linkDirectionalParticleWidth={linkParticleWidth}
       linkDirectionalParticleSpeed={linkParticleSpeed}
       linkDirectionalParticleColor={linkParticleColor}
-      onNodeClick={(node, event) => {
-        // fetch GNNExplainer data for clicked node
-        const nodeId = node.id;
-        if (nodeId && nodeId !== "__safe_cluster__") {
-          fetch(`/api/topology/${encodeURIComponent(nodeId)}/explain?top_k=5`)
-            .then(r => r.ok ? r.json() : null)
-            .then(data => {
-              if (data?.pathways) {
-                const edgeKeys = new Set(
-                  data.pathways.map(p => `${p.source}-${p.target}`)
-                );
-                setExplainedEdges(edgeKeys);
-              }
-            })
-            .catch(() => { });
-        }
-        if (onNodeClick) onNodeClick(node, event);
-      }}
-      onBackgroundClick={(event) => {
-        setExplainedEdges(new Set());
-        if (onBackgroundClick) onBackgroundClick(event);
-      }}
+      onNodeClick={onNodeClick}
+      onBackgroundClick={onBackgroundClick}
       enableNodeDrag={false}
       warmupTicks={200}
       cooldownTime={10000}
