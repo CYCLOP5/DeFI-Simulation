@@ -138,7 +138,7 @@ function DeFiDetail({ results }) {
           <StatCard label="Liquidations" value={results.total_liquidated ?? 0} icon={Flame} color="text-crisis-red" />
           <StatCard label="Time-to-Drain" value={`${(results.time_to_drain ?? 0).toFixed(1)}s`} icon={TrendingDown} color="text-amber-warn" />
           <StatCard label="Total Gas" value={(results.total_gas ?? 0).toLocaleString()} icon={Flame} color="text-text-secondary" />
-          <StatCard label="IL (V3)" value={`${(results.impermanent_loss_pct ?? 0).toFixed(4)}%`} icon={TrendingDown} color="text-neon-purple" />
+          <StatCard label="IL (V3)" value={`${(results.impermanent_loss_sign ?? "loss") === "loss" ? "−" : ""}${(results.impermanent_loss_pct ?? 0).toFixed(4)}%`} icon={TrendingDown} color="text-neon-purple" />
         </div>
 
         {/* Advanced metrics row */}
@@ -268,8 +268,8 @@ function DeFiDetail({ results }) {
                     {proof.tier}
                   </span>
                 </div>
-                <span className={proof.proof_valid ? "text-stability-green" : "text-crisis-red"}>
-                  {proof.proof_valid ? "✓ Verified" : "✗ Invalid"}
+                <span className={(proof.verified ?? proof.proof_valid) ? "text-stability-green" : "text-crisis-red"}>
+                  {(proof.verified ?? proof.proof_valid) ? "✓ Verified" : "✗ Invalid"}
                 </span>
               </div>
             ))}

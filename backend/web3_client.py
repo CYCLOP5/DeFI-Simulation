@@ -197,6 +197,41 @@ def liquidate(
     )
 
 
+def parse_liquidation_events(pool: Contract, receipt: TxReceipt) -> dict[str, Any]:
+    """Parse Liquidated / PartialLiquidated events from a liquidation tx receipt.
+
+    Returns a dict with:
+      - full: bool — True if full liquidation, False if partial
+      - collateral_seized: int — collateral seized (wei)
+      - debt_repaid: int — debt repaid (wei), 0 for full liquidation
+    """
+    result: dict[str, Any] = {"full": True, "collateral_seized": 0, "debt_repaid": 0}
+
+    try:
+        partial_logs = pool.events.PartialLiquidated().process_receipt(receipt)
+        if partial_logs:
+            log = partial_logs[0]  # take first event
+            result["full"] = False
+            result["collateral_seized"] = log["args"].get("seized", 0)
+            result["debt_repaid"] = log["args"].get("debtRepaid", 0)
+            return result
+    except Exception:
+        pass
+
+    try:
+        full_logs = pool.events.Liquidated().process_receipt(receipt)
+        if full_logs:
+            log = full_logs[0]
+            result["full"] = True
+            result["collateral_seized"] = log["args"].get("seized", 0)
+            result["debt_repaid"] = 0
+            return result
+    except Exception:
+        pass
+
+    return result
+
+
 def trigger_flash_loan_attack(
     w3: Web3,
     exploit: Contract,

@@ -12,6 +12,7 @@ import {
   History,
   ChevronRight,
   Bot,
+  FileText,
 } from "lucide-react";
 import GlassPanel from "../components/GlassPanel";
 import MetricCard from "../components/MetricCard";
@@ -29,6 +30,10 @@ import {
   ResponsiveContainer,
   Area,
   AreaChart,
+  Bar,
+  ComposedChart,
+  CartesianGrid,
+  Legend,
 } from "recharts";
 
 /* -- Slider Input -------------------------------------------------- */
@@ -252,6 +257,7 @@ export default function Simulation() {
   const impermanentLossData = useMemo(() => {
     if (!results?.slippage_curve) return [];
     const apiIl = results?.impermanent_loss_pct ?? 0;
+    const ilSign = results?.impermanent_loss_sign ?? "loss";
     return results.slippage_curve.map((pt, idx, arr) => {
       // scale IL proportionally across the curve — final point = actual API IL
       const progress = (idx + 1) / arr.length;
@@ -260,7 +266,7 @@ export default function Simulation() {
       return {
         volume: pt.volume,
         volumeLabel: `$${(pt.volume / 1e6).toFixed(1)}M`,
-        il_pct: Math.max(0, scaledIl),
+        il_pct: ilSign === "loss" ? -scaledIl : scaledIl,
       };
     });
   }, [results]);
@@ -464,6 +470,24 @@ export default function Simulation() {
             }}
             onBackgroundClick={() => setSelectedNode(null)}
           />
+          {/* Contagion legend overlay */}
+          {contagionActive && (
+            <div className="absolute top-20 right-4 z-10 glass rounded-lg p-3 space-y-1.5 text-[10px] font-[family-name:var(--font-mono)]">
+              <div className="text-text-muted uppercase tracking-wider font-bold mb-1">Contagion Cascade</div>
+              <div className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#ff2a6d] inline-block" />
+                <span className="text-crisis-red">Affected (risk &ge; 0.4)</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#3c3c50] inline-block" />
+                <span className="text-text-muted">Unaffected</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="w-4 h-0.5 bg-[#ff2a6d] inline-block rounded" />
+                <span className="text-crisis-red/70">Contagion link</span>
+              </div>
+            </div>
+          )}
         ) : (
           <div className="flex h-full items-center justify-center text-text-muted text-sm">
             Failed to load network topology
@@ -672,8 +696,20 @@ export default function Simulation() {
               )}
 
               <div className="p-4 flex flex-col lg:flex-row gap-4">
-                {/* Metrics */}
-                <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 shrink-0">
+                {/* Core KPI: Time-to-Drain — prominently positioned */}
+                <div className="grid grid-cols-2 lg:grid-cols-6 gap-3 shrink-0">
+                  <div className={`col-span-2 lg:col-span-1 ${(results.time_to_drain ?? 0) < 5 ? 'ring-2 ring-amber-warn/60 animate-pulse rounded-xl' : ''}`}
+                       title="Time for attacker to drain pool to slippage threshold">
+                    <MetricCard
+                      label="⏱ Time to Drain"
+                      value={`${(results.time_to_drain ?? 0).toFixed(1)}s`}
+                      delta={prevResults ? (results.time_to_drain - (prevResults.time_to_drain ?? 0)) : 0}
+                      reversed={true}
+                      prefix=""
+                      suffix=""
+                      color={(results.time_to_drain ?? 0) < 5 ? "text-crisis-red" : "text-data-blue"}
+                    />
+                  </div>
                   <MetricCard
                     label="Max Slippage"
                     value={`${(results.max_slippage ?? 0).toFixed(2)}%`}
@@ -702,15 +738,6 @@ export default function Simulation() {
                     color="text-amber-warn"
                   />
                   <MetricCard
-                    label="Time to Drain"
-                    value={`${(results.time_to_drain ?? 0).toFixed(1)}s`}
-                    delta={prevResults ? (results.time_to_drain - (prevResults.time_to_drain ?? 0)) : 0}
-                    reversed={true}
-                    prefix=""
-                    suffix=""
-                    color="text-data-blue"
-                  />
-                  <MetricCard
                     label="Anomalies"
                     value={(results.anomalies_count ?? 0).toLocaleString()}
                     delta={prevResults ? ((results.anomalies_count ?? 0) - (prevResults.anomalies_count ?? 0)) : 0}
@@ -719,6 +746,28 @@ export default function Simulation() {
                     suffix=""
                     color={(results.anomalies_count ?? 0) > 0 ? "text-crisis-red" : "text-stability-green"}
                   />
+                  <MetricCard
+                    label="Bad Debt"
+                    value={`${(results.bad_debt_total ?? 0).toFixed(4)} ETH`}
+                    delta={prevResults ? ((results.bad_debt_total ?? 0) - (prevResults.bad_debt_total ?? 0)) : 0}
+                    reversed={true}
+                    prefix=""
+                    suffix=""
+                    color={(results.bad_debt_total ?? 0) > 0 ? "text-crisis-red" : "text-stability-green"}
+                  />
+                </div>
+
+                {/* Download Audit Report button */}
+                <div className="flex items-center">
+                  <a
+                    href={`${import.meta.env.VITE_API_URL ?? "http://localhost:8000"}/report/pdf`}
+                    download="audit_report.pdf"
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-data-blue/20 hover:bg-data-blue/40 border border-data-blue/30 text-data-blue text-xs font-[family-name:var(--font-mono)] uppercase tracking-wider transition-colors whitespace-nowrap"
+                    title="Download institutional audit report (PDF)"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                    Audit PDF
+                  </a>
                 </div>
 
                 {/* Charts: Slippage Curve + Impermanent Loss */}
@@ -799,7 +848,7 @@ export default function Simulation() {
                             axisLine={false}
                             tickLine={false}
                             width={35}
-                            tickFormatter={(v) => `${v.toFixed(2)}%`}
+                            tickFormatter={(v) => `${v < 0 ? "−" : ""}${Math.abs(v).toFixed(2)}%`}
                           />
                           <Tooltip
                             contentStyle={{
@@ -810,7 +859,7 @@ export default function Simulation() {
                               fontFamily: "JetBrains Mono",
                             }}
                             labelStyle={{ color: "#888" }}
-                            formatter={(v) => [`${v.toFixed(4)}%`, "IL"]}
+                            formatter={(v) => [`${v < 0 ? "−" : ""}${Math.abs(v).toFixed(4)}%`, "IL"]}
                           />
                           <Area
                             type="monotone"
@@ -932,24 +981,32 @@ export default function Simulation() {
                       </div>
                     )}
 
-                    {/* Interest Rate Snapshots */}
+                    {/* Interest Rate vs Utilization Chart */}
                     {results.interest_snapshots?.length > 0 && (
                       <div>
                         <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-data-blue uppercase tracking-wider mb-2">
                           <TrendingDown className="w-3 h-3" />
-                          Interest Rate Snapshots
+                          Interest Rate vs Utilization
                         </p>
-                        <div className="max-h-32 overflow-auto rounded-lg border border-border bg-void-panel p-2 space-y-1">
-                          {results.interest_snapshots.map((snap, i) => (
-                            <div key={i} className="flex justify-between items-center text-[10px] font-[family-name:var(--font-mono)] border-b border-white/5 pb-1 mb-1 last:border-0 last:pb-0 last:mb-0">
-                              <span className="text-text-secondary">{snap.protocol || snap.asset || snap.user || `Step ${i + 1}`}</span>
-                              <span className="text-data-blue font-bold">{(Number(snap.rate || snap.interest_rate || 0) * 100).toFixed(2)}%</span>
-                              {snap.utilization != null && (
-                                <span className="text-text-muted">{(Number(snap.utilization) * 100).toFixed(1)}% util</span>
-                              )}
-                            </div>
-                          ))}
-                        </div>
+                        <ResponsiveContainer width="100%" height={160}>
+                          <ComposedChart data={results.interest_snapshots.map((snap, i) => ({
+                            step: snap.protocol || snap.asset || `Step ${i + 1}`,
+                            utilization: (Number(snap.utilization ?? snap.utilization_rate ?? 0) * 100),
+                            interestRate: (Number(snap.rate || snap.interest_rate || 0) * 100),
+                          }))}>
+                            <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
+                            <XAxis dataKey="step" tick={{ fill: "#555566", fontSize: 9 }} axisLine={false} tickLine={false} />
+                            <YAxis yAxisId="left" tickFormatter={(v) => `${v.toFixed(0)}%`} tick={{ fill: "#555566", fontSize: 9 }} axisLine={false} tickLine={false} width={35} />
+                            <YAxis yAxisId="right" orientation="right" tickFormatter={(v) => `${v.toFixed(1)}%`} tick={{ fill: "#555566", fontSize: 9 }} axisLine={false} tickLine={false} width={35} />
+                            <Tooltip
+                              contentStyle={{ background: "rgba(13,13,20,0.95)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 8, fontSize: 11, fontFamily: "JetBrains Mono" }}
+                              labelStyle={{ color: "#888" }}
+                            />
+                            <Legend wrapperStyle={{ fontSize: 9 }} />
+                            <Bar yAxisId="left" dataKey="utilization" fill="#05d5fa" name="Utilization %" radius={[3, 3, 0, 0]} opacity={0.6} />
+                            <Line yAxisId="right" type="monotone" dataKey="interestRate" stroke="#ff2a6d" name="Interest Rate %" strokeWidth={2} dot={false} />
+                          </ComposedChart>
+                        </ResponsiveContainer>
                       </div>
                     )}
 

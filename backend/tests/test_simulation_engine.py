@@ -85,27 +85,30 @@ class TestPredatoryLiquidator:
 class TestWindTunnelChunk:
     """test the core multiprocessing worker function."""
 
-    def test_returns_list(self, sample_swap_df, pool_params):
-        results = _run_wind_tunnel_chunk(
+    def test_returns_dict_with_events(self, sample_swap_df, pool_params):
+        result = _run_wind_tunnel_chunk(
             sample_swap_df, pool_params, attack_volume=1_000_000.0,
         )
-        assert isinstance(results, list)
-        assert len(results) > 0
+        assert isinstance(result, dict)
+        assert "events" in result
+        assert "final_pool_price" in result
+        assert "final_sqrt_price_x96" in result
+        assert len(result["events"]) > 0
 
     def test_breach_field_present(self, sample_swap_df, pool_params):
-        results = _run_wind_tunnel_chunk(
+        result = _run_wind_tunnel_chunk(
             sample_swap_df, pool_params, attack_volume=1_000_000.0,
         )
-        for r in results:
+        for r in result["events"]:
             assert "breach" in r
             assert "slippage_pct" in r
             assert "source" in r
 
     def test_sources_are_labeled(self, sample_swap_df, pool_params):
-        results = _run_wind_tunnel_chunk(
+        result = _run_wind_tunnel_chunk(
             sample_swap_df, pool_params, attack_volume=1_000_000.0,
         )
-        sources = {r["source"] for r in results}
+        sources = {r["source"] for r in result["events"]}
         assert "historical" in sources  # at least some historical events
 
     def test_skips_zero_amount(self, pool_params):
@@ -120,9 +123,9 @@ class TestWindTunnelChunk:
                 "amount1": 0.0,
             },
         ])
-        results = _run_wind_tunnel_chunk(df, pool_params, attack_volume=1e6)
+        result = _run_wind_tunnel_chunk(df, pool_params, attack_volume=1e6)
         # zero amount is skipped, so no historical results
-        historical = [r for r in results if r["source"] == "historical"]
+        historical = [r for r in result["events"] if r["source"] == "historical"]
         assert len(historical) == 0
 
 
