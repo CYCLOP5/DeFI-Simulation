@@ -16,6 +16,7 @@ import {
 import GlassPanel from "../components/GlassPanel";
 import MetricCard from "../components/MetricCard";
 import NetworkGraph3D from "../components/NetworkGraph3D";
+import DetailedAnalysis from "../components/DetailedAnalysis";
 import { runSimulation } from "../services/api";
 import { preloadTopology } from "../services/topologyCache";
 import { cn } from "../lib/utils";
@@ -164,6 +165,7 @@ export default function Simulation() {
   const [poolLiquidity, setPoolLiquidity] = useState(1e12);
   const [maxRows, setMaxRows] = useState(0); // 0 = "All Data"
   const [selectedScenario, setSelectedScenario] = useState("");
+  const [detailOpen, setDetailOpen] = useState(false);
 
   /* -- Apply Scenario Preset -- */
   const applyScenario = (key) => {
@@ -862,9 +864,9 @@ export default function Simulation() {
                               ? <span className="text-amber-warn">{round.error}</span>
                               : <>
                                   <span className="text-white font-bold">{round.strategy || round.action || round.type || "Attack"}</span>
-                                  {round.profit != null && <span className="text-stability-green ml-1">{`+$${Number(round.profit).toFixed(2)}`}</span>}
+                                  {round.profit != null && <span className="text-stability-green ml-1">{`+${Number(round.profit).toFixed(2)} profit`}</span>}
                                   {round.slippage_pct != null && <span className="text-amber-warn ml-1">{`${Number(round.slippage_pct).toFixed(2)}% slip`}</span>}
-                                  {round.amount != null && <span className="text-text-muted ml-1">{`$${Number(round.amount).toLocaleString()}`}</span>}
+                                  {round.amount != null && <span className="text-text-muted ml-1">{`vol: ${Number(round.amount).toLocaleString()}`}</span>}
                                   {round.details && <span className="text-text-muted ml-1">— {String(round.details).slice(0, 60)}</span>}
                                   {!round.strategy && !round.action && !round.type && !round.profit && !round.amount &&
                                     <span className="text-text-muted ml-1">{JSON.stringify(round).slice(0, 100)}</span>}
@@ -973,7 +975,7 @@ export default function Simulation() {
                           )}
                           {results.mev_share_rebates > 0 && (
                             <div className="rounded-lg border border-border bg-void-panel p-2 text-center">
-                              <div className="text-amber-warn font-bold text-xs">${results.mev_share_rebates.toFixed(2)}</div>
+                              <div className="text-amber-warn font-bold text-xs">{results.mev_share_rebates.toFixed(4)}</div>
                               <div className="text-[9px] text-text-muted">MEV-Share Rebates</div>
                             </div>
                           )}
@@ -984,6 +986,16 @@ export default function Simulation() {
                   </div>
                 </div>
               )}
+
+              {/* Detailed Analysis button */}
+              <div className="border-t border-border px-4 py-2 flex justify-end">
+                <button
+                  onClick={() => setDetailOpen(true)}
+                  className="px-3 py-1.5 rounded-lg text-[10px] font-bold font-[family-name:var(--font-mono)] uppercase tracking-wider border border-neon-purple/30 bg-neon-purple/10 text-neon-purple hover:bg-neon-purple/20 transition-colors"
+                >
+                  View Detailed Analysis
+                </button>
+              </div>
             </GlassPanel>
           </motion.div>
         )}
@@ -1073,6 +1085,17 @@ export default function Simulation() {
           </AnimatePresence>
         </div>
       </div>
+
+      {/* ── Detailed Analysis Modal ── */}
+      <DetailedAnalysis
+        open={detailOpen}
+        onClose={() => {
+          setDetailOpen(false);
+          if (graphRef.current) graphRef.current.resumeRendering();
+        }}
+        results={results}
+        tab="defi"
+      />
     </div>
   );
 }

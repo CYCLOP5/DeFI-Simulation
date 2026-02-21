@@ -11,7 +11,7 @@
 
 # Rust-eze — DeFi Risk & Liquidity Simulation Lab
 
-A full-stack adversarial simulation platform that stress-tests DeFi protocols against flash loan exploits, oracle manipulation, and LLM-driven MEV attacks. The engine replays real on-chain data through a Rust-compiled AMM core, triggers on-chain liquidations on a local Anvil blockchain, trains Graph Attention Networks on 283 weeks of historical DeFi topology data to predict contagion cascades, and protects order flow with Groth16 zero-knowledge proofs.
+A full-stack adversarial simulation platform that stress-tests DeFi protocols against flash loan exploits, oracle manipulation, and LLM-driven MEV attacks. The engine replays real on-chain data through a Rust-compiled concentrated-liquidity AMM core with multi-tick crossing, triggers on-chain liquidations on a local Anvil blockchain with compound interest accrual and circuit breakers, trains Graph Attention Networks on 283 weeks of historical DeFi topology data to predict contagion cascades, and protects order flow and credit scores with Groth16 zero-knowledge proofs. A full derivatives suite (perpetual futures with funding rates, options with Black-Scholes pricing) extends the on-chain attack surface, while JIT liquidity provision and MEV-Share rebate mechanisms model real-world Ethereum block-building dynamics.
 
 ---
 
@@ -25,6 +25,7 @@ A full-stack adversarial simulation platform that stress-tests DeFi protocols ag
   - [Layer 2 — Crash Test (On-Chain)](#layer-2--crash-test-on-chain)
   - [Layer 3 — Scoring & Anomaly Detection](#layer-3--scoring--anomaly-detection)
   - [Agent Archetypes](#agent-archetypes)
+  - [Cross-Protocol Contagion](#cross-protocol-contagion)
 - [Smart Contracts](#smart-contracts)
 - [Zero-Knowledge Proofs](#zero-knowledge-proofs)
 - [Machine Learning Pipeline](#machine-learning-pipeline)
@@ -50,6 +51,11 @@ A full-stack adversarial simulation platform that stress-tests DeFi protocols ag
 │   Frontend  (React 19 · Vite 6 · Tailwind 4 · Three.js · Recharts)          │
 │   ├── Landing            hero globe, platform stats, feature cards           │
 │   ├── Simulation         flash loan / oracle / LLM attacker controls         │
+│   │   ├── Slippage & IL charts  (V3 concentrated-liquidity IL)               │
+│   │   ├── Credit score profiles (tier + multiplier display)                  │
+│   │   ├── Interest snapshots    (utilization + rate timeline)                │
+│   │   ├── Advanced metrics      (contagion · JIT · MEV-Share)                │
+│   │   └── Detailed analysis     (per-agent heatmaps, event logs)             │
 │   ├── 3D Network Graph   GNN-risk-colored protocol topology (force-graph)    │
 │   ├── Protocol Explorer  sortable table with risk badges (TanStack Table)    │
 │   ├── Benchmarking       side-by-side scenario comparison                    │
@@ -60,26 +66,31 @@ A full-stack adversarial simulation platform that stress-tests DeFi protocols ag
 ├────────────────────── HTTP / JSON ───────────────────────────────────────────┤
 │                                                                              │
 │   FastAPI Backend  (Python 3.11 · Pydantic · Uvicorn · MLflow)               │
-│   ├── POST /simulate       dual-layer engine + optional LLM attacker         │
-│   ├── GET  /topology       GNN-scored protocol graph (nodes + edges)         │
+│   ├── POST /simulate           dual-layer engine + optional LLM attacker     │
+│   ├── POST /chat               LLM-powered result explanation                │
+│   ├── GET  /topology           GNN-scored protocol graph (nodes + edges)     │
 │   ├── GET  /topology/{id}/explain   GNNExplainer contagion pathways          │
-│   ├── GET  /fraud/summary  fraud detection alerts from last run              │
-│   ├── GET  /credit/summary credit scoring profiles from last run             │
-│   ├── GET  /credit/{addr}  individual participant credit profile             │
-│   └── GET  /health         liveness probe                                    │
+│   ├── GET  /fraud/summary      fraud detection alerts from last run          │
+│   ├── GET  /credit/summary     credit scoring profiles from last run         │
+│   ├── GET  /credit/{addr}      individual participant credit profile         │
+│   ├── GET  /credit/{addr}/zk-proof  ZK credit score privacy proof            │
+│   └── GET  /health             liveness probe                                │
 │                                                                              │
 ├──────────────────────────────────────────────────────────────────────────────┤
 │                                                                              │
-│   Simulation Engine (simulation_engine.py — 998 lines)                       │
+│   Simulation Engine (simulation_engine.py — 1,215 lines)                     │
 │   ┌─────────────────┐  ┌──────────────────┐  ┌─────────────────────────┐     │
 │   │  Layer 1         │  │  Layer 2          │  │  Layer 3                │     │
 │   │  Wind Tunnel     │  │  Crash Test       │  │  Scoring & Anomalies   │     │
 │   │  ─────────────── │  │  ──────────────── │  │  ───────────────────── │     │
 │   │  Rust AMM (PyO3) │  │  Anvil fork pool  │  │  FraudDetector         │     │
 │   │  Polars parquet  │  │  Oracle manip     │  │  CreditScoringEngine   │     │
-│   │  multiprocessing │  │  ThreadPoolExec   │  │  AnomalyDetection      │     │
-│   │  slippage calc   │  │  Liquidation      │  │  Impermanent loss      │     │
-│   │  agent archetypes│  │  Interest accrual │  │                         │     │
+│   │  multiprocessing │  │  Compound interest│  │  AnomalyDetection      │     │
+│   │  V3 conc. IL     │  │  Circuit breaker  │  │  V3 impermanent loss   │     │
+│   │  Multi-tick xing │  │  CreditScoring    │  │  ZK credit proofs      │     │
+│   │  JIT liquidity   │  │  Liquidation      │  │                         │     │
+│   │  MEV-Share       │  │  ThreadPoolExec   │  │                         │     │
+│   │  Contagion edges │  │                    │  │                         │     │
 │   └────────┬────────┘  └────────┬─────────┘  └─────────────────────────┘     │
 │            │ breaches > 15%     │                                             │
 │            └────────────────────┘                                             │
@@ -87,7 +98,10 @@ A full-stack adversarial simulation platform that stress-tests DeFi protocols ag
 ├──────────────────────────────────────────────────────────────────────────────┤
 │                                                                              │
 │   On-Chain Layer  (Foundry · Solidity ^0.8.24 · Anvil ephemeral chain)       │
-│   ├── VulnerableLendingPool   collateral, borrow, liquidate, flash loan      │
+│   ├── VulnerableLendingPool   compound interest (rpow), circuit breaker,     │
+│   │                            credit scoring integration                    │
+│   ├── PerpetualFutures        funding rate, mark/index price, liquidation    │
+│   ├── OptionsVault            Black-Scholes pricing, Greeks, calls/puts      │
 │   ├── FlashLoanExploit        5-step oracle manipulation attack              │
 │   ├── IdentityRegistry        RBAC / KYC roles (OpenZeppelin AccessControl)  │
 │   ├── CreditScoring           on-chain dynamic credit scoring (0–1000)       │
@@ -98,7 +112,7 @@ A full-stack adversarial simulation platform that stress-tests DeFi protocols ag
 │                                                                              │
 │   ZK Layer  (Circom 2.1.0 · snarkjs · Poseidon hash · Groth16)              │
 │   ├── order_commit.circom     commitment = Poseidon(orderSize, salt)         │
-│   ├── zk_prover.py            Python proof generation (subprocess → snarkjs) │
+│   ├── zk_prover.py            order proofs + credit score privacy proofs     │
 │   └── poseidon_hash.mjs       circomlibjs Poseidon helper                    │
 │                                                                              │
 ├──────────────────────────────────────────────────────────────────────────────┤
@@ -126,13 +140,14 @@ A full-stack adversarial simulation platform that stress-tests DeFi protocols ag
 
 | Layer | Technologies |
 |:---|:---|
-| **AMM Core** | Rust (edition 2024), PyO3 0.23, Rayon 1.10, rand 0.8 — compiled to native via Maturin |
-| **Simulation** | Python 3.11, Polars (lazy parquet scan), `multiprocessing` + `ThreadPoolExecutor` |
+| **AMM Core** | Rust (edition 2024), PyO3 0.23, Rayon 1.10, rand 0.8, BTreeMap tick-indexed liquidity — compiled to native via Maturin |
+| **Simulation** | Python 3.11, Polars (lazy parquet scan), `multiprocessing` + `ThreadPoolExecutor`, JIT liquidity + MEV-Share models |
 | **Agentic AI** | LiteLLM → Groq / OpenAI (`openai/gpt-oss-120b`), iterative observe→plan→execute→evaluate loop |
 | **ML** | PyTorch, PyTorch Geometric (`GATConv`), MLflow experiment tracking, scikit-learn, imbalanced-learn |
-| **Blockchain** | Solidity ^0.8.24, Foundry (Forge + Anvil), OpenZeppelin AccessControl |
-| **Zero-Knowledge** | Circom 2.1.0, snarkjs, circomlib (Poseidon + LessEqThan), Groth16 proving system |
-| **API** | FastAPI, Pydantic, Uvicorn, pydantic-settings |
+| **Blockchain** | Solidity ^0.8.24, Foundry (Forge + Anvil), OpenZeppelin AccessControl, PRBMath-style `rpow` |
+| **Derivatives** | PerpetualFutures (funding rate, mark/index price), OptionsVault (Black-Scholes, Greeks, calls/puts) |
+| **Zero-Knowledge** | Circom 2.1.0, snarkjs, circomlib (Poseidon + LessEqThan), Groth16 proving system, credit score privacy proofs |
+| **API** | FastAPI, Pydantic, Uvicorn, pydantic-settings, LLM-powered `/chat` endpoint |
 | **ETL** | aiohttp, The Graph (GraphQL), Polars (Parquet export), ijson |
 | **Frontend** | React 19, Vite 6.1, Tailwind CSS 4, Framer Motion 11, GSAP 3.12 |
 | **3D Visualization** | Three.js 0.171, @react-three/fiber 9, @react-three/drei 10, react-force-graph-3d |
@@ -154,40 +169,47 @@ low-taper-fade/
 │   ├── run-backend.sh           anvil + uvicorn on :8000
 │   ├── run-frontend.sh          vite dev server on :5173
 │   ├── build-frontend.sh        production build → frontend/dist/
+│   ├── build-rust.sh            compile Rust AMM wheel via maturin
+│   ├── deploy-contracts.sh      deploy Solidity contracts to Anvil
 │   ├── run-etl.sh               ETL pipeline (The Graph → Parquet)
 │   ├── run-train.sh             train GNN contagion model
-│   └── run-tests.sh             forge test -vv
+│   ├── run-tests.sh             all tests (forge + pytest + cargo)
+│   └── run-simulation.sh        headless simulation run
 │
 ├── backend/
-│   ├── api.py                   FastAPI endpoints (7 routes)
-│   ├── simulation_engine.py     dual-layer simulation engine (998 lines)
+│   ├── api.py                   FastAPI endpoints (10 routes)
+│   ├── simulation_engine.py     dual-layer simulation engine (1,215 lines)
 │   ├── agentic_attacker.py      LLM-driven adversarial MEV bot
-│   ├── ml_pipeline.py           GAT contagion model training (1296 lines)
+│   ├── ml_pipeline.py           GAT contagion model training (1,296 lines)
 │   ├── fraud_detector.py        5-pattern fraud detection engine
 │   ├── credit_scoring.py        dynamic credit/reputation scoring
 │   ├── scoring_engine.py        credit + anomaly detection engine
 │   ├── web3_client.py           Anvil blockchain client
-│   ├── zk_prover.py             Groth16 ZK proof generator
+│   ├── zk_prover.py             Groth16 ZK proof generator (order + credit)
 │   ├── download_dexposure.py    DExposure / DeFi Llama data downloader
 │   ├── environment.yml          conda env spec (rust_eze_sim)
 │   ├── requirements-dev.txt     pytest, httpx, pytest-asyncio
 │   │
 │   ├── encs_rust/               Rust PyO3 AMM extension
 │   │   ├── Cargo.toml           pyo3 0.23, rayon 1.10, rand 0.8
-│   │   └── src/lib.rs           AMMPool struct (498 lines, 7 inline tests)
+│   │   └── src/lib.rs           AMMPool struct (868 lines, 18 inline tests)
 │   │
 │   ├── blockchain/              Foundry project
 │   │   ├── foundry.toml
 │   │   ├── src/
-│   │   │   ├── VulnerableLendingPool.sol   lending pool with interest curves
+│   │   │   ├── VulnerableLendingPool.sol   lending pool with compound interest + circuit breaker
+│   │   │   ├── PerpetualFutures.sol        perpetual futures with funding rate engine
+│   │   │   ├── OptionsVault.sol            European options with Black-Scholes pricing
 │   │   │   ├── FlashLoanExploit.sol        5-step flash loan attack
 │   │   │   ├── IdentityRegistry.sol        RBAC / KYC with 8 roles
 │   │   │   ├── CreditScoring.sol           on-chain credit scoring (0–1000)
 │   │   │   ├── PrivateOrderRouter.sol      commit-reveal + ZK verification
 │   │   │   └── Groth16Verifier.sol         auto-generated BN254 verifier
 │   │   ├── test/
-│   │   │   ├── VulnerableLendingPool.t.sol 13 tests
-│   │   │   └── IdentityRegistry.t.sol      8 tests
+│   │   │   ├── VulnerableLendingPool.t.sol compound interest, circuit breaker, credit scoring
+│   │   │   ├── PerpetualFutures.t.sol      funding rate, liquidation, mark price
+│   │   │   ├── OptionsVault.t.sol          Black-Scholes, Greeks, settlement
+│   │   │   └── IdentityRegistry.t.sol      RBAC, KYC, role management
 │   │   ├── circuits/
 │   │   │   ├── order_commit.circom         ZK circuit (Poseidon + range check)
 │   │   │   ├── poseidon_hash.mjs           circomlibjs Poseidon helper
@@ -209,7 +231,8 @@ low-taper-fade/
 │   ├── tests/
 │   │   ├── conftest.py          shared fixtures (swap rows, pool params, web3 mocks)
 │   │   ├── test_simulation_engine.py   18 tests (median, agents, wind tunnel, crash test)
-│   │   └── test_ml_pipeline.py         12 tests (focal loss, GAT shape, normalization)
+│   │   ├── test_ml_pipeline.py         12 tests (focal loss, GAT shape, normalization)
+│   │   └── test_new_features.py        22 tests (JIT, MEV, contagion, V3 IL, ZK, API)
 │   │
 │   ├── data/
 │   │   ├── output/              model checkpoints (contagion_gat.pt, contagion_gcn.pt)
@@ -247,25 +270,48 @@ The simulation engine (`simulation_engine.py`) runs a three-layer pipeline, orch
 
 ### Layer 1 — Wind Tunnel (Rust AMM)
 
-Replays historical Uniswap V3 swap events through a **Rust-native `AMMPool`** compiled via PyO3. Each swap computes execution price and slippage at nanosecond throughput using constant-product AMM math ($x \cdot y = L^2$).
+Replays historical Uniswap V3 swap events through a **Rust-native `AMMPool`** compiled via PyO3. Each swap computes execution price and slippage using the concentrated-liquidity invariant ($x \cdot y = L^2$) with **multi-tick crossing** via a BTreeMap-indexed tick registry.
 
-- **Data**: Lazy Polars scan of `data_output/uniswap/swaps/*.parquet` (up to 50,000 rows)
+- **Data**: Lazy Polars scan of `data_output/uniswap/swaps/*.parquet` (configurable, up to 500,000 rows)
+- **Liquidity**: Read from parquet pool metadata; falls back to `DEFAULT_LIQUIDITY = 1e12` when absent
 - **Parallelism**: `multiprocessing.Pool` with configurable worker count
 - **Threshold**: Slippage breaches above `SLIPPAGE_THRESHOLD = 15.0%` are forwarded to Layer 2
 - **Cap**: Breaches are capped at `MAX_LAYER2_BREACHES = 10` to bound on-chain execution time
+- **JIT Liquidity**: `JITLiquidityProvider` injects just-in-time liquidity around large swaps, earning fees and reducing slippage
+- **MEV-Share**: `MEVActor` generates backrun bids via `generate_backrun_bid()` and optionally participates in the MEV-Share rebate protocol
+- **Contagion**: When `network_map.json` is present, inter-protocol edges amplify slippage through contagion cascades
 
-**Rust AMM Core** (`encs_rust/src/lib.rs` — 498 lines):
+**Rust AMM Core** (`encs_rust/src/lib.rs` — 868 lines):
 
 | Method | Description |
 |:---|:---|
 | `AMMPool.new(sqrt_price_x96, tick, liquidity)` | Initialize pool with Uniswap V3 parameters |
+| `AMMPool.new_with_ticks(sqrt_price_x96, tick, liquidity, tick_lower, tick_upper)` | Initialize with explicit concentrated-liquidity tick range |
 | `AMMPool.from_price(price, liquidity)` | Construct from human-readable price |
-| `AMMPool.execute_swap(amount_in, zero_for_one)` | Execute swap, return `(amount_out, exec_price, slippage_pct)` |
+| `AMMPool.execute_swap(amount_in, zero_for_one)` | Execute swap with multi-tick crossing, return `(amount_out, exec_price, slippage_pct)` |
 | `AMMPool.simulate_flash_crash(drain_pct, n_sims)` | Monte Carlo flash crash via Rayon parallel threads |
 | `AMMPool.liquidity_depth_curve(n_points, max_frac)` | Generate `(trade_size, amount_out, slippage)` curve |
 | `AMMPool.stress_test_withdrawal(drain_rate, swap, threshold, max_steps)` | Progressive drain until slippage threshold |
-| `AMMPool.impermanent_loss()` | IL as percentage: $1 - \frac{2\sqrt{r}}{1+r}$ where $r = p_{now}/p_{init}$ |
+| `AMMPool.impermanent_loss()` | V3 concentrated-liquidity IL using tick-range-aware valuation (see formula below) |
 | `AMMPool.pool_metrics()` | Current state snapshot as dict |
+| `AMMPool.add_tick_liquidity(tick_index, liquidity_net, liquidity_gross)` | Register a tick in the BTreeMap for multi-tick crossing |
+| `AMMPool.clear_ticks()` | Reset tick registry |
+
+**Uniswap V3 Impermanent Loss Formula**:
+
+For a concentrated LP position in the range $[p_l, p_u]$ (expressed as $[\sqrt{p_l}, \sqrt{p_u}]$), impermanent loss is computed as:
+
+$$IL = 1 - \frac{V(p_{now})}{V(p_{init})}$$
+
+where the position value function $V(p)$ for one unit of liquidity is:
+
+$$V(p) = \begin{cases}
+\frac{p}{\sqrt{p_l}} - \frac{p}{\sqrt{p_u}} & \text{if } \sqrt{p} \le \sqrt{p_l} \\[6pt]
+\sqrt{p} - \sqrt{p_l} + \frac{p}{\sqrt{p}} - \frac{p}{\sqrt{p_u}} & \text{if } \sqrt{p_l} < \sqrt{p} < \sqrt{p_u} \\[6pt]
+\sqrt{p_u} - \sqrt{p_l} & \text{if } \sqrt{p} \ge \sqrt{p_u}
+\end{cases}$$
+
+This replaces the classic V2 formula $1 - \frac{2\sqrt{r}}{1+r}$ with a proper concentrated-liquidity valuation accounting for the LP's chosen tick range.
 
 ### Layer 2 — Crash Test (On-Chain)
 
@@ -276,8 +322,14 @@ Each slippage breach spawns a real Web3 transaction pipeline against an **Anvil 
 3. **Crash the oracle** to `breach.slippage_pct`% of original price
 4. Attempt liquidation and measure health factor, gas usage, time-to-drain
 5. **Restore oracle** before re-establishing the position
-6. Record credit events on-chain and advance `BLOCK_ADVANCE_PER_BREACH = 200` blocks for interest accrual
+6. Record credit events on-chain and advance `BLOCK_ADVANCE_PER_BREACH = 200` blocks for compound interest accrual
 7. Query `utilizationRate()` and `currentInterestRate()` for interest snapshots
+
+**Compound Interest**: The lending pool uses a Solidity `rpow()` exponentiation (PRBMath-style) to compute continuous compound interest per block, replacing the prior linear approximation:
+
+$$debt_{new} = debt_{old} \times \left(1 + \frac{r}{blocks\_per\_year}\right)^{\Delta blocks}$$
+
+**Circuit Breaker**: When utilization exceeds 95%, the pool enters a frozen state, halting new borrows and recording the triggering block for the simulation response.
 
 **Parallelism**: `ThreadPoolExecutor` with configurable `crash_workers`
 
@@ -288,38 +340,82 @@ After layers 1 and 2 complete, the engine runs post-hoc analysis:
 - **Fraud Detection**: Ingests all swap events, oracle updates, and LP mint/burn data into `FraudDetector`
 - **Credit Scoring**: Merges per-batch `CreditScoringEngine` summaries across all crash test batches
 - **Anomaly Detection**: Feeds events through `AnomalyDetectionEngine` (wash trading, flash loan, price manipulation)
-- **Impermanent Loss**: Computes IL from first/last pool price using the standard formula
+- **Impermanent Loss**: Computes V3 concentrated-liquidity IL from the pool's tick range using `concentrated_position_value()`
+- **ZK Credit Proofs**: For each credit-scored participant, generates a Groth16 proof attesting their tier (AAA/AA/A/BBB/BB/B) without revealing the raw score
 
 ### Agent Archetypes
 
-The wind tunnel injects traffic from four agent types:
+The wind tunnel injects traffic from six agent types:
 
 | Agent | Behavior | Parameters |
 |:---|:---|:---|
 | `RetailAgent` | Small randomized non-directional flow | `max_trade_size` |
 | `PredatoryLiquidator` | Large directional swaps to crash price; liquidates when slippage > threshold | `attack_volume` |
 | `ArbitrageBot` | Exploits price divergence between pool and reference oracle | `reference_price` |
-| `MEVActor` | Frontrunning / sandwich attacks (frontrun + victim + backrun) | `victim_amount`, `victim_zfo` |
+| `MEVActor` | Frontrunning / sandwich attacks with optional MEV-Share backrun bidding | `victim_amount`, `victim_zfo`, `mev_share_enabled` |
+| `JITLiquidityProvider` | Injects concentrated liquidity around large swaps, earns fees, withdraws after | `min_swap_size`, `range_ticks`, `liquidity_amount` |
+| `ContagionAmplifier` | Inter-protocol edge weight amplifies slippage when contagion edges are loaded | `network_map.json` edges |
+
+### Cross-Protocol Contagion
+
+When `data/output/network_map.json` is present (generated by the ML pipeline from DExposure data), the engine loads inter-protocol credit exposure edges. During each wind tunnel round, the maximum contagion weight $w_{max} \in [0, 1]$ from neighboring protocols is used to amplify slippage:
+
+$$slippage_{effective} = slippage_{base} \times (1 + w_{max})$$
+
+This models cascading failures where distress in one protocol propagates through shared collateral and lending relationships.
 
 ---
 
 ## Smart Contracts
 
-Six Solidity contracts deployed to Anvil for simulation:
+Eight Solidity contracts deployed to Anvil for simulation:
 
 ### VulnerableLendingPool.sol
 
 Collateralized lending market with **intentional vulnerabilities** for adversarial testing:
 
-- **Interest Rate Model**: $r = r_{base} + r_{slope} \times u$ below optimal utilization, jump rate above
-  - Configurable: `baseInterestRate`, `slopeRate`, `optimalUtilization`
-  - Interest accrues per-block: $I = \frac{debt \times rate \times blocks}{2{,}628{,}000 \times 10^{18}}$
+- **Compound Interest Model**: Uses `rpow()` (PRBMath exponentiation-by-squaring) for continuous compounding:
+  - Base rate + slope model below optimal utilization, jump rate above
+  - Per-block compounding: $debt \times rpow(1 + r_{block}, \Delta blocks, 10^{18})$
+  - Configurable: `baseInterestRate`, `slopeRate`, `optimalUtilization`, `jumpMultiplier`
+- **Circuit Breaker**: Automatically freezes pool when utilization exceeds 95%
+  - `circuitBreakerTriggered` flag, `circuitBreakerBlock` recorded
+  - Blocks all new borrows while active
+- **Credit Scoring Integration**: Optional `CreditScoring` contract reference
+  - Borrow amounts scaled by `borrowMultiplier` based on participant credit score
+  - Credit events (`recordBorrow`, `recordRepayment`, `recordLiquidation`) recorded on-chain
 - **Partial Liquidation**: Seizes 50% of collateral + configurable bonus (default 5%), clears proportional debt
 - **Full Liquidation**: Fallback when `partialLiquidation = false`
 - **Flash Loans**: No fee, no access control — exploitable by design
 - **Oracle**: `updateOraclePrice()` has **no access control** — anyone can manipulate
 - **Borrowing Cap**: Optional max total borrows across all users
-- **Position struct**: `{collateral, debt, lastInterestBlock}`
+
+### PerpetualFutures.sol
+
+On-chain perpetual futures exchange with real funding rate mechanics:
+
+- **Position Management**: Open long/short positions with configurable leverage (up to `maxLeverage`, default 20x)
+- **Funding Rate Engine**: Hourly funding payments computed from mark-index price divergence
+  - $r_{funding} = clamp\left(\frac{p_{mark} - p_{index}}{p_{index}}, -0.1\%, +0.1\%\right)$
+  - Longs pay shorts when $p_{mark} > p_{index}$ and vice versa
+- **Mark Price Oracle**: Owner-set mark price drives P&L and liquidation calculations
+- **Liquidation**: Positions whose margin falls below maintenance requirement (5% of notional) are liquidated with a 1% penalty
+- **P&L Tracking**: Unrealized P&L computed from entry price vs. current mark price with leverage scaling
+- **Events**: `PositionOpened`, `PositionClosed`, `PositionLiquidated`, `FundingPaid`, `MarkPriceUpdated`
+
+### OptionsVault.sol
+
+European-style options vault with on-chain Black-Scholes pricing:
+
+- **Option Types**: Calls and puts with configurable strike, expiry, and implied volatility
+- **Black-Scholes Pricing**: Approximated on-chain using Abramowitz & Stegun CDF estimation:
+  - $C = S \cdot \Phi(d_1) - K \cdot e^{-rT} \cdot \Phi(d_2)$
+  - $P = K \cdot e^{-rT} \cdot \Phi(-d_2) - S \cdot \Phi(-d_1)$
+  - where $d_1 = \frac{\ln(S/K) + (r + \sigma^2/2)T}{\sigma\sqrt{T}},\quad d_2 = d_1 - \sigma\sqrt{T}$
+- **Greeks**: On-chain computation of delta ($\Delta$) for position hedging
+- **Settlement**: Cash-settled at expiry; ITM payoff = intrinsic value
+- **Configurable**: `riskFreeRate`, initial `impliedVolatility`, premium tracking
+- **Events**: `OptionWritten`, `OptionBought`, `OptionSettled`, `VolatilityUpdated`
 
 ### FlashLoanExploit.sol
 
@@ -384,7 +480,9 @@ Auto-generated by snarkjs. BN254 elliptic curve pairing for on-chain Groth16 pro
 
 ## Zero-Knowledge Proofs
 
-The ZK layer implements **private order commitments** using the Groth16 proving system:
+The ZK layer implements two privacy mechanisms using the Groth16 proving system:
+
+### Private Order Commitments
 
 **Circuit** (`order_commit.circom`):
 
@@ -417,6 +515,30 @@ prover = ZKProver()
 result = prover.generate_proof(order_size=3e18, max_allowed=5e18)
 # result: {commitment, salt, proof: {a, b, c}, public_inputs, verified: True}
 ```
+
+### Credit Score Privacy Proofs
+
+ZK proofs that attest a participant's credit tier (AAA/AA/A/BBB/BB/B) without revealing the underlying numeric score. This enables privacy-preserving lending:
+
+```python
+from zk_prover import generate_credit_proof
+
+proof = generate_credit_proof(score=750, address="0x1234...")
+# proof: {address, tier: "AAA", proof_valid: True, commitment, ...}
+```
+
+**Tier thresholds**:
+
+| Tier | Score Range | Borrow Multiplier |
+|:---|:---|:---|
+| AAA | ≥ 800 | 2.0x |
+| AA | ≥ 700 | 1.6x |
+| A | ≥ 600 | 1.3x |
+| BBB | ≥ 500 | 1.0x |
+| BB | ≥ 350 | 0.7x |
+| B | < 350 | 0.5x |
+
+The proof is included in the simulation response under `zk_credit_proofs` and is queryable per-address via `GET /credit/{address}/zk-proof`.
 
 Poseidon hash computation uses `circomlibjs` via a Node.js helper (`poseidon_hash.mjs`).
 
@@ -482,19 +604,21 @@ Each alert includes: `alert_type`, `severity`, `confidence` (0–1), `descriptio
 
 ## Credit Scoring
 
-Dual-layer credit scoring system (on-chain + off-chain):
+Dual-layer credit scoring system (on-chain + off-chain) with ZK privacy:
 
 **Off-chain** (`credit_scoring.py`):
 
 - Score range: `MIN_SCORE = 50` to `MAX_SCORE = 1000`, starting at `BASE_SCORE = 500`
 - `CreditProfile` tracks: borrows, repayments, late repayments, liquidations, collateral posted/withdrawn, peak/current exposure, interaction history
 - Dynamic multipliers adjust borrowing limits and interest rates based on score
+- ZK tier proofs generated post-scoring for privacy-preserving attestation
 
 **On-chain** (`CreditScoring.sol`):
 
 - Events recorded: `recordBorrow`, `recordRepayment`, `recordLiquidation`, `recordCollateralChange`
 - Score recalculated on every event with 4 weighted components
 - Derived `borrowMultiplier` and `interestMultiplier` readable by lending pool
+- `VulnerableLendingPool` optionally queries `CreditScoring` to cap borrows
 
 ---
 
@@ -562,13 +686,14 @@ Run the full simulation pipeline.
 | Field | Type | Default | Description |
 |:---|:---|:---|:---|
 | `flash_loan_volume` | `float` | `1,000,000` | Attack volume injected by predatory agents |
-| `synthetic_oracle_lag_ms` | `float` | `500` | Simulated oracle latency in milliseconds |
+| `synthetic_oracle_lag_ms` | `float` | `500` | Simulated oracle update delay in milliseconds |
 | `num_workers` | `int` | `4` | Multiprocessing workers for Layer 1 |
-| `crash_workers` | `int` | `2` | Thread pool size for Layer 2 |
+| `crash_workers` | `int` | `4` | Thread pool size for Layer 2 |
 | `enable_llm_attacker` | `bool` | `false` | Enable LLM-driven agentic attacker |
 | `llm_rounds` | `int` | `5` | Number of LLM attack rounds |
-| `pool_price` | `float` | `500.0` | Initial AMM pool price |
-| `pool_liquidity` | `float` | `1e12` | Initial pool liquidity |
+| `pool_price` | `float` | `2000.0` | Initial AMM pool price |
+| `pool_liquidity` | `float` | `1e12` | Initial pool liquidity (read from parquet when available) |
+| `max_rows` | `int` | `10,000` | Max swap events to process (range: 1,000–500,000) |
 
 **Response body** (`SimulationResponse`):
 
@@ -581,12 +706,41 @@ Run the full simulation pipeline.
 | `total_liquidated` | `int` | Successful on-chain liquidations |
 | `time_to_drain` | `float` | Median time-to-drain (seconds) |
 | `total_gas` | `int` | Total gas consumed |
-| `impermanent_loss_pct` | `float` | Impermanent loss percentage |
+| `impermanent_loss_pct` | `float` | V3 concentrated-liquidity impermanent loss (%) |
+| `layer1_seconds` | `float` | Wind tunnel execution time |
+| `layer2_seconds` | `float` | Crash test execution time |
 | `slippage_curve` | `SlippageCurve[]` | Volume vs slippage data points |
+| `liquidation_triggered` | `bool` | Whether any on-chain liquidation succeeded |
+| `llm_attacker_results` | `dict[] \| null` | Per-round LLM attacker results |
 | `anomalies` | `dict[]` | Detected anomalies |
+| `anomalies_count` | `int` | Total anomaly count |
 | `fraud_summary` | `dict \| null` | Fraud detection summary |
-| `credit_scores` | `dict \| null` | Credit scoring profiles |
-| `interest_snapshots` | `dict[] \| null` | Utilization / interest rate history |
+| `credit_scores` | `dict \| null` | Credit scoring profiles with tier multipliers |
+| `interest_snapshots` | `dict[] \| null` | Utilization / interest rate history per breach |
+| `zk_credit_proofs` | `dict[]` | ZK tier proofs for each scored participant |
+| `contagion_cascades` | `int` | Number of contagion-amplified breaches |
+| `jit_events` | `int` | JIT liquidity provision events |
+| `jit_fees_total` | `float` | Total fees earned by JIT providers |
+| `mev_share_rebates` | `float` | Total MEV-Share rebates paid to users |
+| `circuit_breaker_triggered` | `bool` | Whether the circuit breaker activated |
+| `circuit_breaker_step` | `int \| null` | Breach index that triggered the circuit breaker |
+
+### `POST /chat`
+
+LLM-powered conversational explanation of simulation results.
+
+**Request body** (`ChatRequest`):
+
+| Field | Type | Description |
+|:---|:---|:---|
+| `message` | `str` | User question about the simulation |
+
+**Response body** (`ChatResponse`):
+
+| Field | Type | Description |
+|:---|:---|:---|
+| `response` | `str` | LLM-generated explanation |
+| `evidence` | `list[str]` | Supporting data points |
 
 ### `GET /topology`
 
@@ -600,6 +754,10 @@ GNNExplainer analysis: top-k contagion pathways with edge importance scores.
 
 Fraud detection, credit scoring summary, and individual profile lookup from the most recent simulation run.
 
+### `GET /credit/{address}/zk-proof`
+
+Generate a ZK privacy proof for a participant's credit tier. Returns the tier (AAA–B), proof commitment, and verification status without revealing the raw numeric score.
+
 ---
 
 ## Frontend
@@ -609,13 +767,30 @@ Eight-page React SPA with 3D visualizations:
 | Route | Page | Features |
 |:---|:---|:---|
 | `/` | **Landing** | Animated hero globe (Three.js), platform stats, feature cards |
-| `/simulation` | **Simulation** | Parameter controls, real-time slippage/liquidation charts, LLM attacker toggle |
+| `/simulation` | **Simulation** | Parameter controls, slippage/IL charts, LLM attacker log, credit score profiles, interest snapshots, advanced metrics (contagion · JIT · MEV-Share), detailed analysis modal |
 | `/protocols` | **Protocol Explorer** | Sortable/filterable table with risk tier badges |
 | `/benchmarking` | **Benchmarking** | Side-by-side scenario comparison (Plotly) |
 | `/methodology` | **Methodology** | Mathematical foundations (KaTeX), AMM invariants, GNN architecture |
 | `/implementation` | **Implementation** | Live 3D network topology, system architecture |
 | `/terminology` | **Terminology** | 28-term DeFi glossary with expandable definitions |
 | `/how-to-use` | **How To Use** | Simulation parameter guide + preset attack scenarios |
+
+### Simulation Dashboard
+
+The simulation page renders the full `SimulationResponse` payload:
+
+| Panel | Data Source |
+|:---|:---|
+| **Metrics Bar** | `max_slippage`, `total_breaches`, `total_liquidated`, `time_to_drain`, `total_gas`, `impermanent_loss_pct` |
+| **Slippage Chart** | `slippage_curve[]` — volume vs slippage percentage (Recharts area chart) |
+| **IL Chart** | `slippage_curve[]` — cumulative V3 impermanent loss timeline |
+| **LLM Attacker Log** | `llm_attacker_results[]` — per-round strategy, profit, slippage, amount |
+| **Credit Scores** | `credit_scores.profiles[]` — tier badge, score bar, multiplier display |
+| **Interest Snapshots** | `interest_snapshots[]` — utilization rate vs interest rate timeline |
+| **Advanced Metrics** | `contagion_cascades`, `jit_events`, `mev_share_rebates` |
+| **Circuit Breaker** | `circuit_breaker_triggered`, `circuit_breaker_step` |
+| **Anomalies** | `anomalies[]`, `anomalies_count` |
+| **Detailed Analysis** | Post-simulation modal with DeFi event breakdown, per-agent heatmaps |
 
 ---
 
@@ -663,11 +838,20 @@ This will:
 ./scripts/run-backend.sh      # Anvil on :8545 + Uvicorn on :8000
 ./scripts/run-frontend.sh     # Vite on :5173
 
+# Build Rust AMM wheel
+./scripts/build-rust.sh
+
+# Deploy contracts to Anvil
+./scripts/deploy-contracts.sh
+
 # ETL pipeline (requires THEGRAPH_API_KEY)
 ./scripts/run-etl.sh
 
 # Train GNN contagion model
 ./scripts/run-train.sh
+
+# Headless simulation
+./scripts/run-simulation.sh
 ```
 
 ### Manual build
@@ -691,18 +875,34 @@ cd frontend && npm run build
 ## Running Tests
 
 ```bash
-# Solidity (21 tests — 13 lending pool + 8 identity registry)
+# All tests (67 Solidity + 52 Python + 18 Rust = 137 total)
+./scripts/run-tests.sh
+
+# Solidity (67 tests — lending pool, perpetual futures, options vault, identity registry)
 cd backend/blockchain && forge test -vv
 
-# Python (30 tests — simulation engine + ML pipeline)
+# Python (52 tests — simulation engine, ML pipeline, new features)
 cd backend && conda run -n rust_eze_sim python -m pytest tests/ -v
 
-# Rust (7 tests — AMM core)
+# Rust (18 tests — AMM core, V3 IL, multi-tick crossing, concentrated positions)
 cd backend/encs_rust && cargo test
 
 # ZK prover self-test
 cd backend && conda run -n rust_eze_sim python zk_prover.py
 ```
+
+**Test breakdown**:
+
+| Suite | Count | Coverage |
+|:---|:---|:---|
+| `VulnerableLendingPool.t.sol` | 13+ | Compound interest (`rpow`), circuit breaker, credit scoring integration, partial/full liquidation, flash loans |
+| `PerpetualFutures.t.sol` | 15+ | Position open/close, funding rate, mark price, liquidation, leverage limits |
+| `OptionsVault.t.sol` | 15+ | Black-Scholes pricing, delta, settlement, call/put parity, volatility updates |
+| `IdentityRegistry.t.sol` | 8 | RBAC, KYC, role assignment, multi-role management |
+| `test_simulation_engine.py` | 18 | Median, wind tunnel, crash test, agent behavior, scoring |
+| `test_ml_pipeline.py` | 12 | Focal loss, GAT shape, normalization, temporal split |
+| `test_new_features.py` | 22 | JIT liquidity (5), MEV-Share (4), contagion (4), V3 IL (4), ZK proofs (3), API model (2) |
+| `lib.rs` (inline) | 18 | Swap execution, slippage, flash crash, V3 IL, concentrated positions, tick crossing |
 
 ---
 
@@ -711,7 +911,7 @@ cd backend && conda run -n rust_eze_sim python zk_prover.py
 | Variable | Required | Source | Purpose |
 |:---|:---|:---|:---|
 | `THEGRAPH_API_KEY` | For ETL | [The Graph Studio](https://thegraph.com/studio/) | Subgraph API authentication |
-| `GROQ_API_KEY` | For LLM attacker | [Groq Console](https://console.groq.com/) | LiteLLM → Groq backend |
+| `GROQ_API_KEY` | For LLM attacker + `/chat` | [Groq Console](https://console.groq.com/) | LiteLLM → Groq backend |
 | `OPENAI_API_KEY` | Alternative | [OpenAI](https://platform.openai.com/) | LiteLLM → OpenAI backend |
 
 Copy `.env.example` to `.env` and fill in values:
