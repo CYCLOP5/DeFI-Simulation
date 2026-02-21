@@ -14,10 +14,10 @@ import GlassPanel from "./GlassPanel";
 import { chatWithAssistant } from "../services/api";
 import { cn } from "../lib/utils";
 
-const STORAGE_KEY = "encs_chat_messages";
+const STORAGE_KEY = "rusteze_chat_messages";
 const MAX_MESSAGES = 100;
-const POS_KEY = "encs_chat_pos";
-const SIZE_KEY = "encs_chat_size";
+const POS_KEY = "rusteze_chat_pos";
+const SIZE_KEY = "rusteze_chat_size";
 
 function tryParseJson(text) {
   if (!text || typeof text !== "string") return null;
@@ -252,10 +252,10 @@ function buildChartFromEvidence(chart, evidence) {
     };
   }
 
-  if (chart.source === "bank_profiles_sample" && chart.y_field) {
-    const banks = evidence?.bank_profiles_sample || [];
-    const labels = banks.map((b) => b.name || b.bank_id || "Bank");
-    const values = banks.map((b) => Number(b[chart.y_field] ?? 0));
+  if (chart.source === "protocol_profiles_sample" && chart.y_field) {
+    const protocols = evidence?.protocol_profiles_sample || [];
+    const labels = protocols.map((p) => p.name || p.id || "Protocol");
+    const values = protocols.map((p) => Number(p[chart.y_field] ?? 0));
     const kind = ["bar", "scatter", "pie", "histogram"].includes(chart.kind)
       ? chart.kind
       : "bar";
@@ -278,7 +278,7 @@ function buildChartFromEvidence(chart, evidence) {
         plot_bgcolor: "rgba(0,0,0,0)",
         margin: { l: 40, r: 20, t: 30, b: 80 },
         xaxis: {
-          title: chart.x_label || "Bank",
+          title: chart.x_label || "Protocol",
           color: "#A0A0B2",
           tickangle: -30,
           gridcolor: "rgba(255,255,255,0.06)",
@@ -292,8 +292,8 @@ function buildChartFromEvidence(chart, evidence) {
         showlegend: kind === "pie",
       },
       meta: {
-        caption: chart.title || "Bank sample",
-        sourceLabel: "Bank Explorer sample",
+        caption: chart.title || "Protocol sample",
+        sourceLabel: "Protocol Explorer sample",
       },
     };
   }
@@ -384,7 +384,7 @@ export default function Chatbot() {
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
-  const [bankName, setBankName] = useState("");
+  const [protocolName, setProtocolName] = useState("");
   const listRef = useRef(null);
   const [panelPos, setPanelPos] = useState({ x: 0, y: 0 });
   const [panelSize, setPanelSize] = useState({ width: 380, height: 520 });
@@ -420,8 +420,8 @@ export default function Chatbot() {
   }, [messages, open]);
 
   const runContext = useMemo(() => {
-    const runId = localStorage.getItem("encs:lastRunId") || null;
-    const runType = localStorage.getItem("encs:lastRunType") || null;
+    const runId = localStorage.getItem("rusteze:lastRunId") || null;
+    const runType = localStorage.getItem("rusteze:lastRunType") || null;
     return { runId, runType };
   }, [open]);
 
@@ -438,7 +438,7 @@ export default function Chatbot() {
         messages: nextMessages.map((m) => ({ role: m.role, content: m.content })),
         runId: runContext.runId,
         runType: runContext.runType,
-        bankName: bankName || null,
+        protocolName: protocolName || null,
       });
       setMessages((prev) => [...prev, { role: "assistant", content: res.response, evidence: res.evidence }]);
     } catch (e) {
@@ -489,7 +489,7 @@ export default function Chatbot() {
                 <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-gradient-to-r from-void-panel/90 via-void-panel/80 to-void-panel/90 chatbot-drag-handle cursor-move">
                   <div className="flex items-center gap-2">
                     <MessageSquare className="h-4 w-4 text-neon-purple" />
-                    <span className="text-sm font-bold text-text-primary">ENCS Assistant</span>
+                    <span className="text-sm font-bold text-text-primary">Rust-eze Assistant</span>
                   </div>
                   <div className="flex items-center gap-2">
                     <button
@@ -518,18 +518,18 @@ export default function Chatbot() {
                 </div>
 
                 <div className="px-4 py-2 border-b border-border bg-white/[0.02]">
-                  <label className="text-[10px] text-text-muted uppercase tracking-wider">Bank (optional)</label>
+                  <label className="text-[10px] text-text-muted uppercase tracking-wider">Protocol (optional)</label>
                   <input
-                    value={bankName}
-                    onChange={(e) => setBankName(e.target.value)}
-                    placeholder="Type bank name"
+                    value={protocolName}
+                    onChange={(e) => setProtocolName(e.target.value)}
+                    placeholder="Type protocol name"
                     className="mt-1 w-full h-8 px-2 rounded bg-white/5 border border-border text-xs text-text-primary"
                   />
                 </div>
 
                 <div ref={listRef} className="flex-1 overflow-auto px-4 py-4 space-y-3 scrollbar-thin">
                   {messages.length === 0 && (
-                    <div className="text-xs text-text-muted">Ask about simulations, risks, or glossary terms.</div>
+                    <div className="text-xs text-text-muted">Ask about DeFi simulations, flash loans, AMM slippage, or protocol risk.</div>
                   )}
                   {messages.map((m, i) => (
                     <motion.div
