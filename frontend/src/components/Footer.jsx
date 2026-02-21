@@ -35,19 +35,11 @@ const XIcon = () => (
     </svg>
 );
 
-const LogoIcon = () => (
-    <svg viewBox="0 0 60 60" fill="white" className="w-12 h-12">
-        <path d="M30 5 C18 5 8 14 8 26 C8 34 13 40 20 44 L18 55 L28 47 C29 47 30 47 30 47 C42 47 52 38 52 26 C52 14 42 5 30 5 Z" />
-        <circle cx="22" cy="24" r="4" fill="black" />
-        <circle cx="38" cy="24" r="4" fill="black" />
-        <path d="M20 34 Q30 40 40 34" stroke="black" strokeWidth="2" fill="none" strokeLinecap="round" />
-    </svg>
-);
-// ... (Keep your SVG icon components here)
-
 export default function Footer() {
-    const [hoveredLink, setHoveredLink] = useState(null);
     const canvasRef = useRef(null);
+    const textWrapperRef = useRef(null);
+    const [mouse, setMouse] = useState({ x: -9999, y: -9999 });
+    const [isHovering, setIsHovering] = useState(false);
 
     useEffect(() => {
         const canvas = canvasRef.current;
@@ -55,7 +47,6 @@ export default function Footer() {
         const ctx = canvas.getContext("2d");
         canvas.width = canvas.offsetWidth;
         canvas.height = canvas.offsetHeight;
-
         const imageData = ctx.createImageData(canvas.width, canvas.height);
         for (let i = 0; i < imageData.data.length; i += 4) {
             const val = Math.random() * 30;
@@ -67,55 +58,101 @@ export default function Footer() {
         ctx.putImageData(imageData, 0, 0);
     }, []);
 
+    const handleMouseMove = (e) => {
+        const rect = textWrapperRef.current?.getBoundingClientRect();
+        if (!rect) return;
+        setMouse({
+            x: e.clientX - rect.left,
+            y: e.clientY - rect.top,
+        });
+    };
+
     return (
         <footer
-            // UPDATED: min-h-screen changed to min-h-[50vh]
-            // Added flex and flex-col to manage vertical spacing
             className="relative bg-black text-white min-h-[50vh] flex flex-col justify-between overflow-hidden"
             style={{ fontFamily: "'DM Sans', 'Helvetica Neue', sans-serif" }}
         >
-            {/* Grain overlay canvas */}
+            {/* Grain overlay */}
             <canvas
                 ref={canvasRef}
                 className="absolute inset-0 w-full h-full pointer-events-none opacity-40"
                 style={{ mixBlendMode: "screen" }}
             />
 
-            {/* Giant outline text - Centered vertically in the 50vh height */}
+            {/* Giant outline text with glow hover */}
             <div className="relative flex-grow select-none overflow-hidden flex items-center justify-center pt-8">
-                <h1
-                    className="text-[clamp(80px,16vw,220px)] font-black leading-none tracking-tighter"
-                    style={{
-                        WebkitTextStroke: "1px rgba(255,255,255,0.18)",
-                        color: "transparent",
-                        letterSpacing: "-0.03em",
-                        fontFamily: "'DM Sans', sans-serif",
-                        fontWeight: 900,
-                        lineHeight: 0.9,
+                <div
+                    ref={textWrapperRef}
+                    className="relative cursor-crosshair"
+                    onMouseMove={handleMouseMove}
+                    onMouseEnter={() => setIsHovering(true)}
+                    onMouseLeave={() => {
+                        setIsHovering(false);
+                        setMouse({ x: -9999, y: -9999 });
                     }}
                 >
-                    DeFi
-                </h1>
+                    {/* Layer 1 — always visible stroke outline */}
+                    <h1
+                        className="text-[clamp(80px,16vw,320px)] font-black leading-none"
+                        style={{
+                            WebkitTextStroke: "2px rgba(255,255,255,0.18)",
+                            color: "transparent",
+                            letterSpacing: "-0.03em",
+                            fontFamily: "'DM Sans', sans-serif",
+                            fontWeight: 900,
+                            lineHeight: 0.9,
+                            userSelect: "none",
+                        }}
+                    >
+                        REDLINE
+                    </h1>
+
+                    {/* Layer 2 — glowing fill, clipped to 100px circle around cursor */}
+                    <h1
+                        className="absolute inset-0 text-[clamp(80px,16vw,320px)] font-black leading-none pointer-events-none"
+                        style={{
+                            letterSpacing: "-0.03em",
+                            fontFamily: "'DM Sans', sans-serif",
+                            fontWeight: 900,
+                            lineHeight: 0.9,
+                            userSelect: "none",
+                            /* Radial gradient as text fill — only visible within 100px of cursor */
+                            backgroundImage: `radial-gradient(
+                                circle 100px at ${mouse.x}px ${mouse.y}px,
+                                #06d5fa 0%,
+                                #00e5ff 50%,
+                                transparent 100%
+                            )`,
+                            WebkitBackgroundClip: "text",
+                            backgroundClip: "text",
+                            color: "transparent",
+                            WebkitTextStroke: "2px transparent",
+                            /* Red glow only when hovering */
+                            filter: isHovering
+                                ? "drop-shadow(0 0 18px #00e5ff) drop-shadow(0 0 40px #00e5ff) drop-shadow(0 0 80px #00e5ff)"
+                                : "none",
+                            opacity: isHovering ? 1 : 0,
+                            transition: "opacity 0.2s ease, filter 0.2s ease",
+                        }}
+                    >
+                        REDLINE
+                    </h1>
+                </div>
             </div>
 
             {/* Bottom bar */}
             <div className="relative border-t border-white/10 mx-8 py-6 flex items-center justify-between z-10">
                 <p className="text-white/30 text-[11px] tracking-wide">
-                    REDLINE v1.0 — {/** Updated to match branding */} Eisenberg-Noe Contagion Simulation
+                    REDLINE v1.0 — Eisenberg-Noe Contagion Simulation
                 </p>
                 <p className="text-white/20 text-[11px]">
-                    Built for DataHack 2026 &middot; Team LowerTaperFade
+                    Built for SPIT-Hack 2026 &middot; Team LowerTaperFade
                 </p>
             </div>
 
             <style>{`
                 @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700;900&display=swap');
-                @keyframes ticker-scroll {
-                    0% { transform: translateX(0); }
-                    100% { transform: translateX(-50%); }
-                }
             `}</style>
         </footer>
     );
 }
-
