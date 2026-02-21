@@ -149,6 +149,12 @@ export default function Simulation() {
   const graphRef = useRef(null);
   const [dims, setDims] = useState({ w: 800, h: 600 });
 
+  // -- Contagion cascade animation state --
+  const [contagionActive, setContagionActive] = useState(false);
+  const [contagionSet, setContagionSet] = useState(null);
+  const [contagionLinks, setContagionLinks] = useState(null);
+  const contagionTimerRef = useRef(null);
+
   // -- DeFi simulation parameters --
   const [flashLoanVolume, setFlashLoanVolume] = useState(1_000_000);
   const [oracleLagMs, setOracleLagMs] = useState(500);
@@ -202,6 +208,14 @@ export default function Simulation() {
   const execute = useCallback(async () => {
     setSimulating(true);
     setError(null);
+    // Clear any running contagion animation
+    if (contagionTimerRef.current) {
+      clearInterval(contagionTimerRef.current);
+      contagionTimerRef.current = null;
+    }
+    setContagionActive(false);
+    setContagionSet(null);
+    setContagionLinks(null);
     try {
       const res = await runSimulation({
         flashLoanVolume,
@@ -254,6 +268,158 @@ export default function Simulation() {
     return `$${v}`;
   };
 
+  /* ═══════════════════════════════════════════════════════════════════
+     BFS contagion cascade animation — dramatic node-to-node trace
+     ═══════════════════════════════════════════════════════════════════ */
+  const startContagion = useCallback(() => {
+    if (!topology || !results) return;
+    if (contagionTimerRef.current) clearInterval(contagionTimerRef.current);
+
+    // Build adjacency from topology links
+    const adj = new Map();
+    const links = topology.links || topology.edges || [];
+    for (const l of links) {
+      const src = l.source?.id ?? l.source;
+      const tgt = l.target?.id ?? l.target;
+      if (!adj.has(src)) adj.set(src, []);
+      if (!adj.has(tgt)) adj.set(tgt, []);
+      adj.get(src).push({ neighbor: tgt, key: `${src}-${tgt}` });
+      adj.get(tgt).push({ neighbor: src, key: `${tgt}-${src}` });
+    }
+
+    // Pick high-risk nodes as "affected" — nodes the attack would propagate through
+    const nodeArr = topology.nodes || [];
+    const affected = new Set();
+    for (const n of nodeArr) {
+      const risk = n.gnn_risk_score ?? n.risk_score ?? 0;
+      if (risk >= 0.4) affected.add(n.id);
+    }
+    // If no high-risk nodes, pick top 10 by risk as seeds
+    if (affected.size === 0) {
+      const sorted = [...nodeArr].sort((a, b) =>
+        (b.gnn_risk_score ?? b.risk_score ?? 0) - (a.gnn_risk_score ?? a.risk_score ?? 0)
+      );
+      for (let i = 0; i < Math.min(10, sorted.length); i++) affected.add(sorted[i].id);
+    }
+
+    // Find the trigger — highest risk node that has edges
+    let trigger = null;
+    let maxRisk = -1;
+    for (const nid of affected) {
+      const node = nodeArr.find((n) => n.id === nid);
+      const risk = node ? (node.gnn_risk_score ?? node.risk_score ?? 0) : 0;
+      if (risk > maxRisk && adj.has(nid) && adj.get(nid).length > 0) {
+        maxRisk = risk;
+        trigger = nid;
+      }
+    }
+    if (trigger == null) trigger = nodeArr[0]?.id;
+    if (trigger == null) return;
+
+    // BFS from trigger
+    const bfsOrder = [];
+    const visited = new Set();
+    let frontier = [{ nodeId: trigger, parentId: null, linkKey: null }];
+    visited.add(trigger);
+    bfsOrder.push({ nodeId: trigger, parentId: null, linkKey: null });
+
+    while (frontier.length > 0) {
+      const next = [];
+      for (const { nodeId } of frontier) {
+        for (const { neighbor, key } of (adj.get(nodeId) || [])) {
+          if (!visited.has(neighbor)) {
+            visited.add(neighbor);
+            const entry = { nodeId: neighbor, parentId: nodeId, linkKey: key };
+            bfsOrder.push(entry);
+            // Only expand further through affected nodes to trace contagion paths
+            if (affected.has(neighbor)) next.push(entry);
+          }
+        }
+      }
+      frontier = next;
+    }
+
+    // Build animation steps — each affected node gets its own dramatic step
+    const steps = [];
+    let safeBuffer = { nodes: [], links: [] };
+
+    for (const entry of bfsOrder) {
+      if (affected.has(entry.nodeId)) {
+        if (safeBuffer.nodes.length > 0) {
+          steps.push({ ...safeBuffer });
+          safeBuffer = { nodes: [], links: [] };
+        }
+        steps.push({ nodes: [entry.nodeId], links: entry.linkKey ? [entry.linkKey] : [] });
+      } else {
+        safeBuffer.nodes.push(entry.nodeId);
+        if (entry.linkKey) safeBuffer.links.push(entry.linkKey);
+        if (safeBuffer.nodes.length >= 5) {
+          steps.push({ ...safeBuffer });
+          safeBuffer = { nodes: [], links: [] };
+        }
+      }
+    }
+    if (safeBuffer.nodes.length > 0) steps.push(safeBuffer);
+
+    // Cap total steps to 50
+    const MAX_STEPS = 50;
+    if (steps.length > MAX_STEPS) {
+      const merged = { nodes: [], links: [] };
+      for (let i = MAX_STEPS - 1; i < steps.length; i++) {
+        merged.nodes.push(...steps[i].nodes);
+        merged.links.push(...steps[i].links);
+      }
+      steps.length = MAX_STEPS - 1;
+      steps.push(merged);
+    }
+
+    // Animate step by step
+    let stepIdx = 0;
+    const revealedNodes = new Set();
+    const revealedLinks = new Set();
+    setContagionActive(true);
+    setContagionSet(new Set());
+    setContagionLinks(new Set());
+
+    // Stop physics so nodes stay still while we zoom
+    if (graphRef.current) graphRef.current.stopPhysics();
+    // Zoom into trigger
+    if (graphRef.current) graphRef.current.focusNode(trigger, 180);
+
+    contagionTimerRef.current = setInterval(() => {
+      if (stepIdx >= steps.length) {
+        clearInterval(contagionTimerRef.current);
+        contagionTimerRef.current = null;
+        if (graphRef.current) graphRef.current.zoomToFit(2000);
+        return;
+      }
+
+      const step = steps[stepIdx];
+      for (const nid of step.nodes) revealedNodes.add(nid);
+      for (const lk of step.links) revealedLinks.add(lk);
+      setContagionSet(new Set(revealedNodes));
+      setContagionLinks(new Set(revealedLinks));
+
+      // Camera follows cascade for early affected-node steps
+      const affectedInStep = step.nodes.filter((n) => affected.has(n));
+      if (graphRef.current && affectedInStep.length > 0 && stepIdx < 15) {
+        graphRef.current.focusNode(affectedInStep[0], 180 + stepIdx * 25);
+      } else if (graphRef.current && stepIdx === 15) {
+        graphRef.current.zoomToFit(1500);
+      }
+
+      stepIdx++;
+    }, 1400);
+  }, [topology, results]);
+
+  // Auto-start contagion when simulation results arrive
+  useEffect(() => {
+    if (results) startContagion();
+    return () => {
+      if (contagionTimerRef.current) clearInterval(contagionTimerRef.current);
+    };
+  }, [results]); // eslint-disable-line react-hooks/exhaustive-deps
+
   return (
     <div className="relative h-screen w-screen overflow-hidden pt-16">
       {/* -- 3D GRAPH CANVAS -------------------------------- */}
@@ -266,6 +432,9 @@ export default function Simulation() {
           <NetworkGraph3D
             ref={graphRef}
             graphData={topology}
+            contagionSet={contagionSet}
+            contagionActive={contagionActive}
+            contagionLinks={contagionLinks}
             width={dims.w}
             height={dims.h}
             onNodeClick={(node) => {
@@ -472,16 +641,16 @@ export default function Simulation() {
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 shrink-0">
                   <MetricCard
                     label="Max Slippage"
-                    value={`${((results.max_slippage ?? 0) * 100).toFixed(2)}%`}
-                    delta={prevResults ? ((results.max_slippage - prevResults.max_slippage) * 100) : 0}
+                    value={`${(results.max_slippage ?? 0).toFixed(2)}%`}
+                    delta={prevResults ? (results.max_slippage - prevResults.max_slippage) : 0}
                     reversed={true}
                     prefix=""
                     suffix=""
-                    color={results.max_slippage > 0.05 ? "text-crisis-red" : "text-stability-green"}
+                    color={results.max_slippage > 5 ? "text-crisis-red" : "text-stability-green"}
                   />
                   <MetricCard
                     label="Liquidations"
-                    value={results.total_liquidated ?? 0}
+                    value={(results.total_liquidated ?? 0).toLocaleString()}
                     delta={prevResults ? (results.total_liquidated - (prevResults.total_liquidated ?? 0)) : 0}
                     reversed={true}
                     prefix=""
@@ -490,7 +659,7 @@ export default function Simulation() {
                   />
                   <MetricCard
                     label="Breaches"
-                    value={results.total_breaches ?? 0}
+                    value={(results.total_breaches ?? 0).toLocaleString()}
                     delta={prevResults ? (results.total_breaches - (prevResults.total_breaches ?? 0)) : 0}
                     reversed={true}
                     prefix=""
@@ -618,7 +787,7 @@ export default function Simulation() {
               <div className="px-4 pb-4 grid grid-cols-2 md:grid-cols-4 gap-3 text-xs font-[family-name:var(--font-mono)]">
                 <div className="p-2 rounded bg-white/[0.03] border border-white/[0.05]">
                   <span className="block text-[10px] text-text-muted uppercase">Mean Slippage</span>
-                  <span className="block text-white font-bold">{((results.mean_slippage ?? 0) * 100).toFixed(3)}%</span>
+                  <span className="block text-white font-bold">{(results.mean_slippage ?? 0).toFixed(3)}%</span>
                 </div>
                 <div className="p-2 rounded bg-white/[0.03] border border-white/[0.05]">
                   <span className="block text-[10px] text-text-muted uppercase">Total Events</span>

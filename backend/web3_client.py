@@ -225,15 +225,21 @@ def get_position(w3: Web3, pool: Contract, user_address: str) -> dict:
     return {"collateral": collateral, "debt": debt}
 
 
-def deploy_full_stack(url: str = ANVIL_URL) -> dict:
-    """deploy all three contracts and return addresses + contract objects."""
+def deploy_full_stack(url: str = ANVIL_URL, initial_oracle_price: int = 10**18) -> dict:
+    """deploy all three contracts and return addresses + contract objects.
+
+    *initial_oracle_price* is the on-chain oracle price (scaled by 1e18).
+    default is 1e18 (unit price) so that the collateral/debt ratio maps
+    directly to the health factor, making slippage-driven liquidations
+    realistic.
+    """
     w3 = connect(url)
     admin_key = ANVIL_ACCOUNTS[0]
 
     registry, r_receipt = deploy_contract(w3, "IdentityRegistry", admin_key)
     pool, p_receipt = deploy_contract(
         w3, "VulnerableLendingPool", admin_key,
-        registry.address, 2000 * 10**18,
+        registry.address, initial_oracle_price,
     )
     exploit, e_receipt = deploy_contract(
         w3, "FlashLoanExploit", admin_key,

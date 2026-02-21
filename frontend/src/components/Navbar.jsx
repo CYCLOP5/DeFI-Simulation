@@ -19,7 +19,7 @@ const links = [
   { to: "/implementation", label: "Architecture", icon: Layers },
   { to: "/simulation", label: "Simulation", icon: Network },
   { to: "/benchmarking", label: "Benchmarking", icon: Activity },
-  { to: "/banks", label: "Protocols", icon: Database },
+  { to: "/protocols", label: "Protocols", icon: Database },
   { to: "/how-to-use", label: "How to Use", icon: BookOpen },
   { to: "/terminology", label: "Glossary", icon: GraduationCap },
 ];

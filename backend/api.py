@@ -66,7 +66,7 @@ class SimulationRequest(BaseModel):
     num_workers: int = Field(
         default=4,
         ge=1,
-        le=32,
+        le=8,
         description="multiprocessing workers for layer 1",
     )
     enable_llm_attacker: bool = Field(
@@ -309,7 +309,6 @@ async def simulate(req: SimulationRequest):
                 attack_volume=req.flash_loan_volume,
                 oracle_latency=oracle_latency_sec,
                 num_workers=req.num_workers,
-                crash_workers=req.crash_workers,
             ),
         )
     except Exception as exc:

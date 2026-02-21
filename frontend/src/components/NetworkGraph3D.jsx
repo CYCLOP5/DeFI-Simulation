@@ -41,6 +41,9 @@ const CENTER_STRENGTH = 0.04;
  */
 const NetworkGraph3D = forwardRef(function NetworkGraph3D({
   graphData,
+  contagionSet: contagionSetProp,
+  contagionActive: contagionActiveProp = false,
+  contagionLinks: contagionLinksProp,
   width,
   height,
   onNodeClick,
@@ -49,7 +52,78 @@ const NetworkGraph3D = forwardRef(function NetworkGraph3D({
 }, ref) {
   const fgRef = useRef();
   const [mounted, setMounted] = useState(false);
+<<<<<<< HEAD
   const [explainedEdges, setExplainedEdges] = useState(new Set());
+=======
+
+  /* -- Contagion state lives in refs to avoid triggering enriched/nodeThreeObject -- */
+  const contagionActiveRef = useRef(contagionActiveProp);
+  const contagionSetRef = useRef(contagionSetProp);
+  const contagionLinksRef = useRef(contagionLinksProp);
+
+  /* ═══════════════════════════════════════════════════════════════════
+     Imperative contagion visual update — mutates cached meshes directly.
+     Zero React re-renders.  O(N) walk over the mesh cache.
+     ═══════════════════════════════════════════════════════════════════ */
+  const applyContagionVisuals = useCallback(() => {
+    const cache = meshCacheRef.current;
+    const active = contagionActiveRef.current;
+    const revealed = contagionSetRef.current;
+
+    if (cache.size === 0) return;
+
+    for (const [nodeId, mesh] of cache) {
+      const node = mesh.__nodeData;
+      if (!node) continue;
+
+      const baseVal = node._baseVal ?? node.val ?? 1;
+      let color, opacity, emissive, scale;
+
+      if (active && revealed) {
+        if (revealed.has(nodeId)) {
+          // Revealed during cascade — pulse it large + bright
+          const risk = node.gnn_risk_score ?? node.risk_score ?? 0;
+          const isHit = risk >= 0.4;
+          color = isHit ? "#ff2a6d" : node.color;
+          scale = baseVal * (isHit ? 1.8 : 1.0) * 1.2;
+          opacity = 1.0;
+          emissive = isHit ? 0.7 : 0.35;
+        } else {
+          // Not yet revealed — dim ghost
+          color = "#3c3c50";
+          scale = baseVal * 0.25 * 1.2;
+          opacity = 0.06;
+          emissive = 0;
+        }
+      } else {
+        // Normal appearance
+        color = node.color;
+        scale = baseVal * 1.2;
+        opacity = 0.9;
+        emissive = 0.25;
+      }
+
+      const mat = mesh.material;
+      mat.color.set(color);
+      mat.opacity = opacity;
+      mat.emissive.set(color);
+      mat.emissiveIntensity = emissive;
+      mat.depthWrite = opacity > 0.3;
+      mat.needsUpdate = true;
+      mesh.scale.setScalar(scale);
+      mesh.renderOrder = opacity > 0.3 ? 1 : 0;
+    }
+  }, []);
+
+  // Keep contagion refs in sync with props, then imperatively update meshes
+  useEffect(() => {
+    contagionActiveRef.current = contagionActiveProp;
+    contagionSetRef.current = contagionSetProp;
+    contagionLinksRef.current = contagionLinksProp;
+    applyContagionVisuals();
+  }, [contagionActiveProp, contagionSetProp, contagionLinksProp, applyContagionVisuals]);
+
+>>>>>>> 9b3795e99e29af53b601b1b1466aa79a398ee453
   useEffect(() => { setMounted(true); }, []);
 
   /* -- Geometry cache ------------------------------------------------ */
@@ -75,6 +149,7 @@ const NetworkGraph3D = forwardRef(function NetworkGraph3D({
     // 3. Collapse remaining safe peripherals into a single summary node
     const PERIPHERY_RISK_FLOOR = 0.15;
 
+<<<<<<< HEAD
     const riskOf = (n) => n.gnn_risk_score ?? n.risk_score ?? 0;
 
     // Build adjacency lookup from links (needed before filtering)
@@ -86,6 +161,28 @@ const NetworkGraph3D = forwardRef(function NetworkGraph3D({
       if (!neighborIds.has(t)) neighborIds.set(t, new Set());
       neighborIds.get(s).add(t);
       neighborIds.get(t).add(s);
+=======
+    // Cap # of nodes, prioritising high-risk *connected* protocols.
+    // Disconnected nodes (0 edges) float to the outer void, so exclude
+    // them from the cap selection to keep the graph tight and readable.
+    if (maxNodes < allNodes.length || allNodes.length > NODE_HARD_CAP) {
+      const cap = Math.min(maxNodes, NODE_HARD_CAP);
+
+      // build set of nodes that have at least one edge
+      const linkedIds = new Set();
+      for (const l of allLinks) {
+        linkedIds.add(l.source?.id ?? l.source);
+        linkedIds.add(l.target?.id ?? l.target);
+      }
+
+      const connected = allNodes.filter((n) => linkedIds.has(n.id));
+      const sorted = [...connected].sort((a, b) => (b.gnn_risk_score ?? b.risk_score ?? 0) - (a.gnn_risk_score ?? a.risk_score ?? 0));
+      pickedNodes = sorted.slice(0, cap);
+      kept = new Set(pickedNodes.map((n) => n.id));
+    } else {
+      pickedNodes = allNodes;
+      kept = null;
+>>>>>>> 9b3795e99e29af53b601b1b1466aa79a398ee453
     }
 
     // Phase 1: unconditionally keep important nodes
@@ -270,11 +367,12 @@ const NetworkGraph3D = forwardRef(function NetworkGraph3D({
     return map;
   }, [enriched.links]);
 
-  /* -- Link callbacks ------------------------------------------------ */
+  /* -- Link callbacks (contagion-aware via refs) ---------------------- */
   const linkColor = useCallback((link) => {
     const src = link.source?.id ?? link.source;
     const tgt = link.target?.id ?? link.target;
     const key = `${src}-${tgt}`;
+<<<<<<< HEAD
     const revKey = `${tgt}-${src}`;
 
     // GNNExplainer highlight: explained edges glow red
@@ -296,22 +394,75 @@ const NetworkGraph3D = forwardRef(function NetworkGraph3D({
     if (explainedEdges.has(key) || explainedEdges.has(revKey)) return 1.8;
     return 0.4;
   }, [explainedEdges]);
+=======
+    const keyRev = `${tgt}-${src}`;
+    const active = contagionActiveRef.current;
+    const cLinks = contagionLinksRef.current;
+
+    if (active && cLinks) {
+      if (cLinks.has(key) || cLinks.has(keyRev)) return "rgba(255,42,109,0.7)";
+      return "rgba(40,40,60,0.04)";
+    }
+
+    const cp = link.contagion_potential ?? 0;
+    if (cp > 0.7) return "rgba(255,42,109,0.5)";
+    if (cp > 0.4) return "rgba(255,140,0,0.35)";
+    return particleFilter.has(key) ? "rgba(50,224,196,0.25)" : "rgba(50,224,196,0.08)";
+  }, [particleFilter]);
+
+  const linkWidth = useCallback((link) => {
+    const active = contagionActiveRef.current;
+    const cLinks = contagionLinksRef.current;
+    if (active && cLinks) {
+      const src = link.source?.id ?? link.source;
+      const tgt = link.target?.id ?? link.target;
+      if (cLinks.has(`${src}-${tgt}`) || cLinks.has(`${tgt}-${src}`)) return 1.2;
+      return 0.1;
+    }
+    return 0.4;
+  }, []);
+>>>>>>> 9b3795e99e29af53b601b1b1466aa79a398ee453
 
   const linkParticles = useCallback((link) => {
     const src = link.source?.id ?? link.source;
     const tgt = link.target?.id ?? link.target;
     const key = `${src}-${tgt}`;
+    const keyRev = `${tgt}-${src}`;
+    const active = contagionActiveRef.current;
+    const cLinks = contagionLinksRef.current;
+
+    if (active && cLinks) {
+      return (cLinks.has(key) || cLinks.has(keyRev)) ? 5 : 0;
+    }
     return particleFilter.has(key) ? (1 + Math.floor(Math.random() * 2)) : 0;
   }, [particleFilter]);
 
-  const linkParticleWidth = useCallback(() => 0.8, []);
+  const linkParticleWidth = useCallback((link) => {
+    const active = contagionActiveRef.current;
+    const cLinks = contagionLinksRef.current;
+    if (active && cLinks) {
+      const src = link.source?.id ?? link.source;
+      const tgt = link.target?.id ?? link.target;
+      if (cLinks.has(`${src}-${tgt}`) || cLinks.has(`${tgt}-${src}`)) return 3.0;
+    }
+    return 0.8;
+  }, []);
 
   const linkParticleSpeed = useCallback((link) => {
     const key = `${link.source?.id ?? link.source}-${link.target?.id ?? link.target}`;
     return linkSpeedMap.get(key) || 0.003;
   }, [linkSpeedMap]);
 
-  const linkParticleColor = useCallback(() => "#32e0c4", []);
+  const linkParticleColor = useCallback((link) => {
+    const active = contagionActiveRef.current;
+    const cLinks = contagionLinksRef.current;
+    if (active && cLinks) {
+      const src = link.source?.id ?? link.source;
+      const tgt = link.target?.id ?? link.target;
+      if (cLinks.has(`${src}-${tgt}`) || cLinks.has(`${tgt}-${src}`)) return "#ff2a6d";
+    }
+    return "#32e0c4";
+  }, []);
 
   const linkDistanceFn = useCallback((link) => {
     const val = link.weight ?? link.value ?? 0;
