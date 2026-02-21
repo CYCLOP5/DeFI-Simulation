@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import "./IdentityRegistry.sol";
+import "./CreditScoring.sol";
 
 /// @title IFlashLoanReceiver
 /// @notice callback interface for flash loan recipients
@@ -34,6 +35,16 @@ contract VulnerableLendingPool {
 
     uint256 public constant INTEREST_RATE_APY = 10; // 10% APY
 
+    // ── Credit scoring integration ───────────────────────────────────
+    CreditScoring public creditScoring;    // optional — address(0) disables
+    bool public useSimpleInterest;         // false = compound (default), true = legacy linear
+
+    // ── Circuit breaker ──────────────────────────────────────────────
+    bool    public circuitBreakerTriggered;
+    uint256 public circuitBreakerStep;
+    uint256 public circuitBreakerThresholdBps; // basis points, e.g. 3000 = 30%
+    uint256 private _lastSnapshotValue;        // pool value at last checkpoint
+
     struct Position {
         uint256 collateral;
         uint256 debt;
@@ -52,6 +63,9 @@ contract VulnerableLendingPool {
     event FlashLoan(address indexed receiver, uint256 amount);
     event InterestAccrued(address indexed user, uint256 interest);
     event ParametersUpdated(uint256 colFactor, uint256 baseRate, uint256 slope, uint256 cap);
+    event CircuitBreakerTriggered(uint256 step, uint256 previousValue, uint256 currentValue);
+    event CircuitBreakerReset();
+    event CreditScoringSet(address creditScoring);
 
     modifier onlyOwner() {
         require(msg.sender == owner, "not owner");
@@ -74,6 +88,8 @@ contract VulnerableLendingPool {
         borrowingCap = 0;               // unlimited by default
         liquidationBonus = 5;           // 5% bonus
         partialLiquidation = true;      // partial liquidation enabled
+        circuitBreakerThresholdBps = 3000; // 30% default
+        _lastSnapshotValue = 0;         // initialized on first deposit
     }
 
     /// @notice Update lending parameters (owner only)
@@ -88,6 +104,31 @@ contract VulnerableLendingPool {
         slopeRate = _slopeRate;
         borrowingCap = _cap;
         emit ParametersUpdated(_colFactor, _baseRate, _slopeRate, _cap);
+    }
+
+    /// @notice Set the credit scoring contract (address(0) to disable)
+    function setCreditScoring(address _creditScoring) external onlyOwner {
+        creditScoring = CreditScoring(_creditScoring);
+        emit CreditScoringSet(_creditScoring);
+    }
+
+    /// @notice Toggle simple (linear) vs compound interest
+    function setSimpleInterest(bool _simple) external onlyOwner {
+        useSimpleInterest = _simple;
+    }
+
+    /// @notice Set circuit breaker threshold in basis points (e.g., 3000 = 30%)
+    function setCircuitBreakerThreshold(uint256 _bps) external onlyOwner {
+        require(_bps > 0 && _bps <= 10000, "invalid threshold");
+        circuitBreakerThresholdBps = _bps;
+    }
+
+    /// @notice Reset the circuit breaker (owner only)
+    function resetCircuitBreaker() external onlyOwner {
+        circuitBreakerTriggered = false;
+        circuitBreakerStep = 0;
+        _lastSnapshotValue = totalPoolLiquidity;
+        emit CircuitBreakerReset();
     }
 
     /// @notice Toggle partial vs full liquidation
@@ -120,7 +161,9 @@ contract VulnerableLendingPool {
         }
     }
 
-    /// @notice Accrue interest on a user's position
+    /// @notice Accrue interest on a user's position.
+    ///         Default mode: per-block compounding via rpow (MakerDAO-style).
+    ///         Legacy mode:  simple linear interest (set useSimpleInterest = true).
     function _accrueInterest(address user) internal {
         Position storage pos = positions[user];
         if (pos.debt == 0 || pos.lastInterestBlock == 0) {
@@ -131,15 +174,68 @@ contract VulnerableLendingPool {
         if (blocksPassed == 0) return;
 
         uint256 rate = currentInterestRate();
-        // Simplified: interest = debt * rate * blocks / BLOCKS_PER_YEAR
-        // Using ~2_628_000 blocks/year for 12s blocks
-        uint256 interest = (pos.debt * rate * blocksPassed) / (2_628_000 * 1e18);
+
+        // Apply credit-score interest multiplier if credit scoring is set
+        if (address(creditScoring) != address(0)) {
+            uint256 mult = creditScoring.interestMultiplier(user);
+            rate = (rate * mult) / 1e18;
+        }
+
+        uint256 newDebt;
+        if (useSimpleInterest) {
+            // Legacy: linear interest = debt * rate * blocks / BLOCKS_PER_YEAR
+            uint256 interest = (pos.debt * rate * blocksPassed) / (2_628_000 * 1e18);
+            newDebt = pos.debt + interest;
+        } else {
+            // Compound: newDebt = debt * (1 + ratePerBlock)^blocksPassed
+            // ratePerBlock = rate / BLOCKS_PER_YEAR (scaled 1e18)
+            uint256 ratePerBlock = rate / 2_628_000;
+            // base = 1e18 + ratePerBlock (represents 1 + r per block)
+            uint256 base = 1e18 + ratePerBlock;
+            uint256 compoundFactor = _rpow(base, blocksPassed, 1e18);
+            newDebt = (pos.debt * compoundFactor) / 1e18;
+        }
+
+        uint256 interest = newDebt > pos.debt ? newDebt - pos.debt : 0;
         if (interest > 0) {
-            pos.debt += interest;
+            pos.debt = newDebt;
             totalBorrowed += interest;
             emit InterestAccrued(user, interest);
         }
         pos.lastInterestBlock = block.number;
+    }
+
+    /// @notice rpow: exponentiation by squaring, x^n (x and result scaled by `base`).
+    ///         Adapted from MakerDAO's DSMath for safe fixed-point exponentiation.
+    function _rpow(uint256 x, uint256 n, uint256 b) internal pure returns (uint256 z) {
+        assembly {
+            switch x
+            case 0 {
+                switch n
+                case 0 { z := b }
+                default { z := 0 }
+            }
+            default {
+                switch mod(n, 2)
+                case 0 { z := b }
+                default { z := x }
+                let half := div(b, 2)
+                for { n := div(n, 2) } n { n := div(n, 2) } {
+                    let xx := mul(x, x)
+                    if iszero(eq(div(xx, x), x)) { revert(0, 0) }
+                    let xxRound := add(xx, half)
+                    if lt(xxRound, xx) { revert(0, 0) }
+                    x := div(xxRound, b)
+                    if mod(n, 2) {
+                        let zx := mul(z, x)
+                        if and(iszero(iszero(x)), iszero(eq(div(zx, x), z))) { revert(0, 0) }
+                        let zxRound := add(zx, half)
+                        if lt(zxRound, zx) { revert(0, 0) }
+                        z := div(zxRound, b)
+                    }
+                }
+            }
+        }
     }
 
     /// @notice deposit eth as pool liquidity — requires kyc authorization
@@ -147,14 +243,33 @@ contract VulnerableLendingPool {
         require(msg.value > 0, "zero deposit");
         deposits[msg.sender] += msg.value;
         totalPoolLiquidity += msg.value;
+        // Initialize circuit breaker snapshot on first deposit
+        if (_lastSnapshotValue == 0) {
+            _lastSnapshotValue = totalPoolLiquidity;
+        }
         emit Deposited(msg.sender, msg.value);
     }
 
     /// @notice borrow against deposited collateral
     function borrow(uint256 amount) external onlyAuthorized {
+        require(!circuitBreakerTriggered, "circuit breaker active");
         _accrueInterest(msg.sender);
         Position storage pos = positions[msg.sender];
-        uint256 maxBorrow = (pos.collateral * oraclePrice * 100) / (collateralFactor * 1e18);
+
+        // Apply credit-score borrow multiplier if set
+        uint256 effectiveColFactor = collateralFactor;
+        if (address(creditScoring) != address(0)) {
+            uint256 borrowMult = creditScoring.borrowMultiplier(msg.sender);
+            // Higher borrow multiplier → larger maxBorrow (lower effective col factor)
+            // effectiveColFactor = collateralFactor * 1e18 / borrowMult
+            effectiveColFactor = (collateralFactor * 1e18) / borrowMult;
+
+            uint256 colMult = creditScoring.collateralMultiplier(msg.sender);
+            // Higher collateral multiplier → stricter requirement
+            effectiveColFactor = (effectiveColFactor * colMult) / 1e18;
+        }
+
+        uint256 maxBorrow = (pos.collateral * oraclePrice * 100) / (effectiveColFactor * 1e18);
         require(pos.debt + amount <= maxBorrow, "undercollateralized");
         require(amount <= totalPoolLiquidity, "insufficient liquidity");
         if (borrowingCap > 0) {
@@ -166,8 +281,12 @@ contract VulnerableLendingPool {
         totalPoolLiquidity -= amount;
         totalBorrowed += amount;
 
+        // Circuit breaker check (after totalPoolLiquidity update)
+        _checkCircuitBreaker();
+
         (bool ok, ) = msg.sender.call{value: amount}("");
         require(ok, "transfer failed");
+
         emit Borrowed(msg.sender, amount);
     }
 
@@ -264,12 +383,45 @@ contract VulnerableLendingPool {
         if (pos.lastInterestBlock > 0) {
             uint256 blocksPassed = block.number - pos.lastInterestBlock;
             uint256 rate = currentInterestRate();
-            uint256 interest = (pos.debt * rate * blocksPassed) / (2_628_000 * 1e18);
-            latestDebt += interest;
+            if (address(creditScoring) != address(0)) {
+                uint256 mult = creditScoring.interestMultiplier(user);
+                rate = (rate * mult) / 1e18;
+            }
+            if (useSimpleInterest) {
+                uint256 interest = (pos.debt * rate * blocksPassed) / (2_628_000 * 1e18);
+                latestDebt += interest;
+            } else {
+                uint256 ratePerBlock = rate / 2_628_000;
+                uint256 base = 1e18 + ratePerBlock;
+                uint256 compoundFactor = _rpow(base, blocksPassed, 1e18);
+                latestDebt = (pos.debt * compoundFactor) / 1e18;
+            }
         }
 
         uint256 collateralValue = (pos.collateral * oraclePrice) / 1e18;
         return (collateralValue * 1e18) / latestDebt;
+    }
+
+    // ── Circuit Breaker ──────────────────────────────────────────────
+
+    /// @notice Internal: check if pool liquidity dropped beyond threshold
+    function _checkCircuitBreaker() internal {
+        if (circuitBreakerTriggered) return;
+        if (_lastSnapshotValue == 0) {
+            _lastSnapshotValue = totalPoolLiquidity;
+            return;
+        }
+        uint256 currentValue = totalPoolLiquidity;
+        if (currentValue < _lastSnapshotValue) {
+            uint256 drop = _lastSnapshotValue - currentValue;
+            uint256 dropBps = (drop * 10000) / _lastSnapshotValue;
+            if (dropBps >= circuitBreakerThresholdBps) {
+                circuitBreakerTriggered = true;
+                circuitBreakerStep = block.number;
+                emit CircuitBreakerTriggered(block.number, _lastSnapshotValue, currentValue);
+            }
+        }
+        _lastSnapshotValue = currentValue;
     }
 
     receive() external payable {

@@ -246,18 +246,19 @@ export default function Simulation() {
     }));
   }, [results]);
 
-  // -- Derived: Impermanent Loss estimate from slippage curve --
+  // -- Derived: Impermanent Loss from slippage curve + API IL value --
   const impermanentLossData = useMemo(() => {
     if (!results?.slippage_curve) return [];
-    return results.slippage_curve.map((pt) => {
-      // IL approximation: IL = 2*sqrt(priceRatio)/(1+priceRatio) - 1
-      // priceRatio based on slippage divergence from initial
-      const priceRatio = 1 + pt.slippage_pct;
-      const il = 2 * Math.sqrt(priceRatio) / (1 + priceRatio) - 1;
+    const apiIl = results?.impermanent_loss_pct ?? 0;
+    return results.slippage_curve.map((pt, idx, arr) => {
+      // scale IL proportionally across the curve — final point = actual API IL
+      const progress = (idx + 1) / arr.length;
+      // V3 concentrated IL grows quadratically with price deviation
+      const scaledIl = apiIl * Math.pow(progress, 1.5);
       return {
         volume: pt.volume,
         volumeLabel: `$${(pt.volume / 1e6).toFixed(1)}M`,
-        il_pct: Math.abs(il) * 100,
+        il_pct: Math.max(0, scaledIl),
       };
     });
   }, [results]);
@@ -859,7 +860,16 @@ export default function Simulation() {
                           <span className="text-text-secondary">
                             {round.error
                               ? <span className="text-amber-warn">{round.error}</span>
-                              : JSON.stringify(round).slice(0, 120)}
+                              : <>
+                                  <span className="text-white font-bold">{round.strategy || round.action || round.type || "Attack"}</span>
+                                  {round.profit != null && <span className="text-stability-green ml-1">{`+$${Number(round.profit).toFixed(2)}`}</span>}
+                                  {round.slippage_pct != null && <span className="text-amber-warn ml-1">{`${Number(round.slippage_pct).toFixed(2)}% slip`}</span>}
+                                  {round.amount != null && <span className="text-text-muted ml-1">{`$${Number(round.amount).toLocaleString()}`}</span>}
+                                  {round.details && <span className="text-text-muted ml-1">— {String(round.details).slice(0, 60)}</span>}
+                                  {!round.strategy && !round.action && !round.type && !round.profit && !round.amount &&
+                                    <span className="text-text-muted ml-1">{JSON.stringify(round).slice(0, 100)}</span>}
+                                </>
+                            }
                           </span>
                         </div>
                       ))}
@@ -891,25 +901,86 @@ export default function Simulation() {
                     )}
 
                     {/* Credit Scores */}
-                    {Object.keys(results.credit_scores || {}).length > 0 && (
+                    {(results.credit_scores?.profiles?.length > 0 || Object.keys(results.credit_scores || {}).length > 0) && (
                       <div>
                         <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-stability-green uppercase tracking-wider mb-2">
                           <TrendingDown className="w-3 h-3" />
                           Dynamic Credit Scores
+                          {results.credit_scores?.avg_score != null && (
+                            <span className="text-text-muted ml-auto">avg: {Math.round(results.credit_scores.avg_score)}</span>
+                          )}
                         </p>
                         <div className="max-h-32 overflow-auto rounded-lg border border-border bg-void-panel p-2 space-y-1">
-                          {Object.entries(results.credit_scores).map(([user, score], i) => (
+                          {(results.credit_scores?.profiles || Object.entries(results.credit_scores || {}).filter(([k]) => k !== "profiles" && k !== "tiers" && k !== "total_participants" && k !== "avg_score" && k !== "min_score" && k !== "max_score").map(([addr, s]) => ({ address: addr, score: typeof s === "object" ? s?.score ?? 0 : Number(s), tier: typeof s === "object" ? s?.tier ?? "?" : "?" }))).map((profile, i) => {
+                            const numScore = typeof profile === "object" ? (profile?.score ?? profile?.value ?? 0) : Number(profile);
+                            const address = profile?.address || `User ${i + 1}`;
+                            const tier = profile?.tier || "";
+                            return (
+                              <div key={i} className="flex justify-between items-center text-[10px] font-[family-name:var(--font-mono)] border-b border-white/5 pb-1 mb-1 last:border-0 last:pb-0 last:mb-0">
+                                <span className="text-text-secondary truncate pr-2 max-w-[160px]" title={address}>{address}</span>
+                                {tier && <span className="text-text-muted px-1">{tier}</span>}
+                                <span className={cn(
+                                  "font-bold",
+                                  numScore < 300 ? "text-crisis-red" : numScore > 700 ? "text-stability-green" : "text-amber-warn"
+                                )}>{Math.round(numScore)}</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Interest Rate Snapshots */}
+                    {results.interest_snapshots?.length > 0 && (
+                      <div>
+                        <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-data-blue uppercase tracking-wider mb-2">
+                          <TrendingDown className="w-3 h-3" />
+                          Interest Rate Snapshots
+                        </p>
+                        <div className="max-h-32 overflow-auto rounded-lg border border-border bg-void-panel p-2 space-y-1">
+                          {results.interest_snapshots.map((snap, i) => (
                             <div key={i} className="flex justify-between items-center text-[10px] font-[family-name:var(--font-mono)] border-b border-white/5 pb-1 mb-1 last:border-0 last:pb-0 last:mb-0">
-                              <span className="text-text-secondary truncate pr-2 max-w-[200px]" title={user}>{user}</span>
-                              <span className={cn(
-                                "font-bold",
-                                score < 300 ? "text-crisis-red" : score > 700 ? "text-stability-green" : "text-amber-warn"
-                              )}>{Math.round(score)}</span>
+                              <span className="text-text-secondary">{snap.protocol || snap.asset || snap.user || `Step ${i + 1}`}</span>
+                              <span className="text-data-blue font-bold">{(Number(snap.rate || snap.interest_rate || 0) * 100).toFixed(2)}%</span>
+                              {snap.utilization != null && (
+                                <span className="text-text-muted">{(Number(snap.utilization) * 100).toFixed(1)}% util</span>
+                              )}
                             </div>
                           ))}
                         </div>
                       </div>
                     )}
+
+                    {/* New Simulation Features Summary */}
+                    {(results.contagion_cascades > 0 || results.jit_events > 0 || results.mev_share_rebates > 0) && (
+                      <div>
+                        <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-neon-purple uppercase tracking-wider mb-2">
+                          <Bot className="w-3 h-3" />
+                          Advanced Simulation Metrics
+                        </p>
+                        <div className="grid grid-cols-3 gap-2">
+                          {results.contagion_cascades > 0 && (
+                            <div className="rounded-lg border border-border bg-void-panel p-2 text-center">
+                              <div className="text-crisis-red font-bold text-xs">{results.contagion_cascades}</div>
+                              <div className="text-[9px] text-text-muted">Contagion Cascades</div>
+                            </div>
+                          )}
+                          {results.jit_events > 0 && (
+                            <div className="rounded-lg border border-border bg-void-panel p-2 text-center">
+                              <div className="text-stability-green font-bold text-xs">{results.jit_events}</div>
+                              <div className="text-[9px] text-text-muted">JIT Events</div>
+                            </div>
+                          )}
+                          {results.mev_share_rebates > 0 && (
+                            <div className="rounded-lg border border-border bg-void-panel p-2 text-center">
+                              <div className="text-amber-warn font-bold text-xs">${results.mev_share_rebates.toFixed(2)}</div>
+                              <div className="text-[9px] text-text-muted">MEV-Share Rebates</div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
                   </div>
                 </div>
               )}

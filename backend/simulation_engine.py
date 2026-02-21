@@ -19,6 +19,7 @@ all runs are tracked via mlflow (parameters + metrics).
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import math
 import multiprocessing
@@ -178,10 +179,13 @@ class ArbitrageBot:
 class MEVActor:
     """mev actor: sophisticated searcher capable of front-running
     and sandwiching unconfirmed mempool transactions.
+    supports mev-share mode where profits are shared with the victim.
     """
     
     agent_id: str
     behavior: AgentBehaviorParams = field(default_factory=AgentBehaviorParams)
+    mev_share_enabled: bool = False
+    fee_share_pct: float = 0.9  # 90% to searcher, 10% rebate to user
     
     def generate_sandwich(self, victim_amount: float, victim_zfo: bool) -> tuple[float, float, bool]:
         """returns (frontrun_amt, backrun_amt, zero_for_one).
@@ -197,6 +201,71 @@ class MEVActor:
         
         return frontrun_amt, backrun_amt, victim_zfo
 
+    def generate_backrun_bid(
+        self, victim_amount: float, victim_zfo: bool,
+    ) -> tuple[float, float]:
+        """mev-share backrun-only: returns (backrun_amt, bid_amount).
+        no frontrun — only captures leftover price impact.
+        bid = expected profit * (1 - fee_share_pct) so user gets rebate.
+        """
+        backrun_amt = victim_amount * self.behavior.risk_appetite * 0.3
+        estimated_profit = backrun_amt * 0.005  # ~50 bps capture
+        bid = estimated_profit * (1.0 - self.fee_share_pct)
+        return backrun_amt, bid
+
+
+@dataclass
+class JITLiquidityProvider:
+    """just-in-time liquidity agent: injects concentrated liquidity
+    right before large swaps to capture fees, then withdraws immediately after.
+    models the JIT LP behavior observed on uniswap v3 since 2021.
+    """
+
+    agent_id: str
+    liquidity_budget: float = 1e10
+    tick_width: int = 10  # concentrated around current tick
+    threshold: float = 100_000.0  # min swap size to JIT
+    behavior: AgentBehaviorParams = field(default_factory=AgentBehaviorParams)
+
+    def should_jit(self, amount_in: float) -> bool:
+        """decide whether an incoming swap is large enough to JIT."""
+        return amount_in >= self.threshold * (1.5 - self.behavior.risk_appetite)
+
+    def inject_liquidity(self, pool: "AMMPool", amount_in: float) -> dict[str, Any]:
+        """add concentrated liquidity around current tick.
+        returns metadata about the injection.
+        """
+        inject_amount = min(
+            self.liquidity_budget * self.behavior.risk_appetite,
+            amount_in * 2.0,
+        )
+        pool.liquidity += inject_amount
+        return {
+            "injected": inject_amount,
+            "tick_center": pool.tick,
+            "tick_width": self.tick_width,
+        }
+
+    def extract_liquidity(
+        self, pool: "AMMPool", injection: dict[str, Any],
+        pre_price: float,
+    ) -> dict[str, Any]:
+        """remove the JIT liquidity and compute fees earned.
+        fee = fraction of swap captured ≈ Δprice × injected / total_liquidity.
+        """
+        injected = injection["injected"]
+        pool.liquidity = max(0.0, pool.liquidity - injected)
+        post_price = pool.price()
+        price_delta = abs(post_price - pre_price) / pre_price if pre_price > 0 else 0
+        # fees earned are proportional to the liquidity share × price impact
+        fee_rate = 0.003  # 30 bps fee tier
+        fees_earned = injected * price_delta * fee_rate
+        return {
+            "extracted": injected,
+            "fees_earned": fees_earned,
+            "price_impact": price_delta,
+        }
+
 
 # ── layer 1:  wind tunnel (multiprocessing worker) ────────────────────
 
@@ -204,6 +273,7 @@ def _run_wind_tunnel_chunk(
     chunk_df: pl.DataFrame,
     pool_params: dict[str, Any],
     attack_volume: float,
+    contagion_edges: list[tuple[str, str, float]] | None = None,
 ) -> list[dict[str, Any]]:
     """replay a chunk of historical swaps through the rust amm core.
 
@@ -237,7 +307,20 @@ def _run_wind_tunnel_chunk(
     )
     arb_bot = ArbitrageBot(agent_id="arb-bot")
     mev_actor = MEVActor(agent_id="mev-searcher")
+    jit_lp = JITLiquidityProvider(agent_id="jit-lp")
     
+    # secondary contagion pool (if edges provided)
+    contagion_pool: AMMPool | None = None
+    contagion_weight = 0.0
+    if contagion_edges:
+        # use the strongest edge's weight for shock propagation
+        _, _, contagion_weight = max(contagion_edges, key=lambda e: e[2])
+        contagion_pool = AMMPool(
+            pool_params["sqrt_price_x96"],
+            pool_params["tick"],
+            pool_params["liquidity"] * 0.5,  # secondary pool has less liquidity
+        )
+
     reference_price = pool.price()
 
     results: list[dict[str, Any]] = []
@@ -254,8 +337,16 @@ def _run_wind_tunnel_chunk(
 
         # ── MEV sandwich frontrun ─────────────────────────────────────
         f_amt, b_amt, f_zfo = 0.0, 0.0, False
+        mev_share_rebate = 0.0
         if amount_in > 50_000.0:
-            f_amt, b_amt, f_zfo = mev_actor.generate_sandwich(amount_in, zero_for_one)
+            if mev_actor.mev_share_enabled:
+                # MEV-Share: backrun only, no frontrun sandwich
+                br_amt, bid = mev_actor.generate_backrun_bid(amount_in, zero_for_one)
+                if br_amt > 0:
+                    b_amt = br_amt
+                    mev_share_rebate = bid
+            else:
+                f_amt, b_amt, f_zfo = mev_actor.generate_sandwich(amount_in, zero_for_one)
             if f_amt > 0:
                 f_out, f_ep, f_slip = pool.execute_swap(f_amt, f_zfo)
                 results.append({
@@ -269,6 +360,12 @@ def _run_wind_tunnel_chunk(
                     "pool_price_after": pool.price(),
                     "breach":           f_slip >= SLIPPAGE_THRESHOLD,
                 })
+
+        # ── JIT liquidity injection (before large swaps) ──────────────
+        jit_injection: dict[str, Any] | None = None
+        jit_pre_price = pool.price()
+        if jit_lp.should_jit(amount_in):
+            jit_injection = jit_lp.inject_liquidity(pool, amount_in)
 
         amount_out, exec_price, slippage_pct = pool.execute_swap(
             amount_in, zero_for_one,
@@ -287,19 +384,39 @@ def _run_wind_tunnel_chunk(
         }
         results.append(record)
 
-        # ── MEV sandwich backrun ──────────────────────────────────────
-        if f_amt > 0:
-            b_out, b_ep, b_slip = pool.execute_swap(b_amt, not f_zfo)
+        # ── JIT liquidity extraction (right after swap) ───────────────
+        if jit_injection is not None:
+            jit_result = jit_lp.extract_liquidity(pool, jit_injection, jit_pre_price)
             results.append({
                 "timestamp":        row.get("timestamp", ""),
-                "source":           "mev-backrun",
+                "source":           "jit-extract",
+                "amount_in":        0.0,
+                "zero_for_one":     False,
+                "amount_out":       jit_result["fees_earned"],
+                "exec_price":       0.0,
+                "slippage_pct":     0.0,
+                "pool_price_after": pool.price(),
+                "breach":           False,
+                "jit_fees":         jit_result["fees_earned"],
+                "jit_injected":     jit_injection["injected"],
+            })
+
+        # ── MEV sandwich backrun / MEV-Share backrun ──────────────────
+        if b_amt > 0:
+            backrun_zfo = not f_zfo if f_amt > 0 else not zero_for_one
+            b_out, b_ep, b_slip = pool.execute_swap(b_amt, backrun_zfo)
+            source = "mev-share-backrun" if mev_actor.mev_share_enabled else "mev-backrun"
+            results.append({
+                "timestamp":        row.get("timestamp", ""),
+                "source":           source,
                 "amount_in":        b_amt,
-                "zero_for_one":     not f_zfo,
+                "zero_for_one":     backrun_zfo,
                 "amount_out":       b_out,
                 "exec_price":       b_ep,
                 "slippage_pct":     b_slip,
                 "pool_price_after": pool.price(),
                 "breach":           b_slip >= SLIPPAGE_THRESHOLD,
+                "mev_share_rebate": mev_share_rebate,
             })
 
         # ── retail background noise (inject every 5th event) ──────────
@@ -333,6 +450,27 @@ def _run_wind_tunnel_chunk(
                 "pool_price_after": pool.price(),
                 "breach":           p_slip >= SLIPPAGE_THRESHOLD,
             })
+
+            # ── cross-protocol contagion cascade ──────────────────────
+            if contagion_pool is not None and contagion_weight > 0:
+                # shock propagates: slippage × edge_weight → secondary pool
+                contagion_amount = p_amt * contagion_weight
+                if contagion_amount > 100:
+                    c_out, c_ep, c_slip = contagion_pool.execute_swap(
+                        contagion_amount, p_zfo,
+                    )
+                    results.append({
+                        "timestamp":        row.get("timestamp", ""),
+                        "source":           "contagion-cascade",
+                        "amount_in":        contagion_amount,
+                        "zero_for_one":     p_zfo,
+                        "amount_out":       c_out,
+                        "exec_price":       c_ep,
+                        "slippage_pct":     c_slip,
+                        "pool_price_after": contagion_pool.price(),
+                        "breach":           c_slip >= SLIPPAGE_THRESHOLD,
+                        "contagion_weight": contagion_weight,
+                    })
 
         # ── arbitrage bot ─────────────────────────────────────────────
         # EMA of reference price to represent external market consensus
@@ -695,6 +833,7 @@ def run_simulation(
     crash_workers: int = 4,
     data_dir: Path = DATA_DIR,
     max_rows: int | None = None,
+    pool_liquidity: float | None = None,
 ) -> dict[str, Any]:
     """full simulation: load data → layer 1 (parallel) → layer 2 (on-chain).
 
@@ -715,12 +854,31 @@ def run_simulation(
     pool_params: dict[str, Any] = {
         "sqrt_price_x96": float(first["sqrt_price_x96"]),
         "tick":           int(first["tick"]),
-        "liquidity":      DEFAULT_LIQUIDITY,
+        "liquidity":      pool_liquidity
+                          or float(first.get("liquidity") or DEFAULT_LIQUIDITY),
     }
     LOG.info("pool seed — sqrt_price_x96=%.2f  tick=%d  liquidity=%.0f",
              pool_params["sqrt_price_x96"],
              pool_params["tick"],
              pool_params["liquidity"])
+
+    # ── load contagion graph (if available) ─────────────────────────
+    contagion_edges: list[tuple[str, str, float]] = []
+    network_map_path = data_dir.parent.parent / "data" / "output" / "network_map.json"
+    if not network_map_path.exists():
+        network_map_path = _BASE / "data" / "output" / "network_map.json"
+    if network_map_path.exists():
+        try:
+            nmap = json.loads(network_map_path.read_text())
+            for edge in nmap.get("edges", []):
+                src = edge.get("source", "")
+                tgt = edge.get("target", "")
+                w = float(edge.get("contagion_potential", edge.get("weight", 0)))
+                if w > 0:
+                    contagion_edges.append((src, tgt, w))
+            LOG.info("loaded %d contagion edges from network map", len(contagion_edges))
+        except Exception as e:
+            LOG.warning("failed to load contagion graph: %s", e)
 
     # ── partition into chunks for multiprocessing ─────────────────────
     # polars DataFrames pickle via Arrow IPC — far more compact than
@@ -743,7 +901,7 @@ def run_simulation(
     LOG.info("layer 1: launching %d workers …", num_workers)
     t_start = time.perf_counter()
 
-    args = [(chunk, pool_params, attack_volume) for chunk in chunks]
+    args = [(chunk, pool_params, attack_volume, contagion_edges or None) for chunk in chunks]
 
     with multiprocessing.Pool(processes=num_workers) as mp_pool:
         chunk_results = mp_pool.starmap(_run_wind_tunnel_chunk, args)
@@ -821,6 +979,24 @@ def run_simulation(
     # ── aggregate credit scoring across batches ───────────────────────
     merged_credit = _merge_credit_summaries(credit_summaries)
 
+    # ── generate ZK privacy proofs for credit scores ──────────────────
+    zk_proofs: list[dict[str, Any]] = []
+    try:
+        from zk_prover import generate_credit_proof
+        for profile in merged_credit.get("profiles", [])[:20]:  # top 20
+            proof = generate_credit_proof(
+                score=profile["score"],
+                tier=profile.get("tier", "C"),
+            )
+            zk_proofs.append({
+                "address": profile["address"],
+                "tier": proof["tier"],
+                "verified": proof.get("verified", False),
+                "commitment": proof.get("commitment", ""),
+            })
+    except Exception as e:
+        LOG.debug("ZK proof generation skipped: %s", e)
+
     # ── anomaly detection & impermanent loss ──────────────────────────
     anomaly_engine = AnomalyDetectionEngine()
     anomalies = []
@@ -851,10 +1027,27 @@ def run_simulation(
 
     il_pct = 0.0
     if all_results:
-        initial_price = all_results[0].get("pool_price_after", 1.0)
-        final_price = all_results[-1].get("pool_price_after", 1.0)
-        price_ratio = final_price / initial_price if initial_price > 0 else 1.0
-        il_pct = (1.0 - (2 * math.sqrt(price_ratio) / (1 + price_ratio))) * 100.0
+        # use the rust engine's V3 concentrated-liquidity IL formula
+        # (falls back to V2 when tick range is full)
+        try:
+            il_pool = encs_rust.AMMPool(
+                pool_params["sqrt_price_x96"],
+                pool_params["tick"],
+                pool_params["liquidity"],
+            )
+            final_sqrt_p = all_results[-1].get("pool_sqrt_price_x96")
+            if final_sqrt_p:
+                il_pool.sqrt_price_x96 = float(final_sqrt_p)
+            else:
+                final_price = all_results[-1].get("pool_price_after", 1.0)
+                il_pool.sqrt_price_x96 = math.sqrt(final_price) * (2**96)
+            il_pct = il_pool.impermanent_loss()
+        except Exception:
+            # fallback to V2 formula
+            initial_price = all_results[0].get("pool_price_after", 1.0)
+            final_price = all_results[-1].get("pool_price_after", 1.0)
+            price_ratio = final_price / initial_price if initial_price > 0 else 1.0
+            il_pct = (1.0 - (2 * math.sqrt(price_ratio) / (1 + price_ratio))) * 100.0
 
     LOG.info("layer 3: detected %d anomalies. il=%.4f%%",
              len(anomalies), il_pct)
@@ -875,6 +1068,11 @@ def run_simulation(
         "anomalies_count":   len(anomalies),
         "anomalies":         anomalies,
         "impermanent_loss_pct": il_pct,
+        "zk_credit_proofs":  zk_proofs,
+        "contagion_cascades": sum(1 for r in all_results if r.get("source") == "contagion-cascade"),
+        "jit_events":        sum(1 for r in all_results if r.get("source") == "jit-extract"),
+        "jit_fees_total":    sum(r.get("jit_fees", 0) for r in all_results if r.get("source") == "jit-extract"),
+        "mev_share_rebates": sum(r.get("mev_share_rebate", 0) for r in all_results),
     }
 
     LOG.info("═══ simulation complete ═══")
@@ -965,6 +1163,14 @@ def main() -> None:
         "--crash-workers", type=int, default=4,
         help="parallel anvil forks for layer 2 crash testing (default: %(default)s)",
     )
+    parser.add_argument(
+        "--pool-liquidity", type=float, default=None,
+        help="override pool liquidity (default: read from data, fallback 1e12)",
+    )
+    parser.add_argument(
+        "--max-rows", type=int, default=None,
+        help="max swap events to process (default: all)",
+    )
 
     args = parser.parse_args()
 
@@ -977,6 +1183,7 @@ def main() -> None:
             "oracle_latency":   args.oracle_latency,
             "num_workers":      args.workers,
             "crash_workers":    args.crash_workers,
+            "pool_liquidity":   args.pool_liquidity or "auto",
             "slippage_threshold": SLIPPAGE_THRESHOLD,
             "data_dir":         str(args.data_dir),
         })
@@ -987,6 +1194,8 @@ def main() -> None:
             num_workers=args.workers,
             crash_workers=args.crash_workers,
             data_dir=args.data_dir,
+            max_rows=args.max_rows,
+            pool_liquidity=args.pool_liquidity,
         )
 
         mlflow.log_metrics(metrics)

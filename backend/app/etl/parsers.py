@@ -54,6 +54,7 @@ def parse_uniswap_swap(
         "amount1": _safe_float(record.get("amount1")),
         "sqrt_price_x96": _safe_float(record.get("sqrtPriceX96")),
         "tick": _safe_int(record.get("tick")),
+        "liquidity": _safe_float(record.get("liquidity")),
         "log_index": _safe_int(record.get("logIndex")),
     }
 

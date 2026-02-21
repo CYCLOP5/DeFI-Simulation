@@ -51,6 +51,7 @@ query Swaps($pool: String!, $cursor: String!, $timestamp_gte: BigInt!, $first: I
     amount1
     sqrtPriceX96
     tick
+    liquidity
     logIndex
   }
 }

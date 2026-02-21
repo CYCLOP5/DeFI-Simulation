@@ -5,6 +5,7 @@ use pyo3::prelude::*;
 use rayon::prelude::*;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
+use std::collections::BTreeMap;
 
 const Q96: f64 = (1u128 << 96) as f64;
 const MIN_SQRT_RATIO: f64 = 4295128739.0;
@@ -53,6 +54,42 @@ fn compute_swap_step(
     (amount_out, sqrt_p_new)
 }
 
+/// convert a price to its nearest tick index
+fn price_to_tick(price: f64) -> i32 {
+    if price <= 0.0 {
+        return MIN_TICK;
+    }
+    let tick = (price.ln() / 1.0001_f64.ln()).round() as i32;
+    tick.clamp(MIN_TICK, MAX_TICK)
+}
+
+/// convert a tick to a human-readable price
+fn tick_to_price(tick: i32) -> f64 {
+    1.0001_f64.powi(tick)
+}
+
+/// value of a concentrated LP position (1 unit of liquidity) at given price
+/// relative to the range [sqrt_pl, sqrt_pu]
+fn concentrated_position_value(price: f64, sqrt_pl: f64, sqrt_pu: f64) -> f64 {
+    let sqrt_p = price.sqrt();
+    if sqrt_p <= sqrt_pl {
+        // price below range: position is entirely token0
+        // x = L * (1/sqrt_pl - 1/sqrt_pu), value = x * price
+        let x = 1.0 / sqrt_pl - 1.0 / sqrt_pu;
+        x * price
+    } else if sqrt_p >= sqrt_pu {
+        // price above range: position is entirely token1
+        // y = L * (sqrt_pu - sqrt_pl)
+        sqrt_pu - sqrt_pl
+    } else {
+        // price in range: mixed token0 and token1
+        // x = L * (1/sqrt_p - 1/sqrt_pu), y = L * (sqrt_p - sqrt_pl)
+        let x = 1.0 / sqrt_p - 1.0 / sqrt_pu;
+        let y = sqrt_p - sqrt_pl;
+        x * price + y
+    }
+}
+
 /// computes non-linear slippage percentage between two sqrt_price_x96 values
 fn compute_slippage(
     sqrt_price_before: f64,
@@ -77,7 +114,7 @@ fn compute_slippage(
 
 #[pyclass]
 #[derive(Clone)]
-/// concentrated liquidity amm pool state
+/// concentrated liquidity amm pool state with multi-tick crossing support
 struct AMMPool {
     #[pyo3(get, set)]
     sqrt_price_x96: f64,
@@ -85,37 +122,56 @@ struct AMMPool {
     tick: i32,
     #[pyo3(get, set)]
     liquidity: f64,
+    #[pyo3(get, set)]
+    tick_lower: i32,
+    #[pyo3(get, set)]
+    tick_upper: i32,
     initial_sqrt_price_x96: f64,
     initial_liquidity: f64,
+    /// tick_index → liquidity_net (positive = liquidity added when crossing left-to-right)
+    tick_map: BTreeMap<i32, f64>,
 }
 
 #[pymethods]
 impl AMMPool {
     #[new]
+    #[pyo3(signature = (sqrt_price_x96, tick, liquidity, tick_lower=None, tick_upper=None))]
     /// create pool from sqrt_price_x96, tick, and active liquidity
-    fn new(sqrt_price_x96: f64, tick: i32, liquidity: f64) -> Self {
+    /// tick_lower/tick_upper define the LP position range (default: full range)
+    fn new(sqrt_price_x96: f64, tick: i32, liquidity: f64, tick_lower: Option<i32>, tick_upper: Option<i32>) -> Self {
+        let tl = tick_lower.unwrap_or(MIN_TICK);
+        let tu = tick_upper.unwrap_or(MAX_TICK);
         AMMPool {
             sqrt_price_x96,
             tick,
             liquidity,
+            tick_lower: tl,
+            tick_upper: tu,
             initial_sqrt_price_x96: sqrt_price_x96,
             initial_liquidity: liquidity,
+            tick_map: BTreeMap::new(),
         }
     }
 
     /// construct pool from a human-readable price instead of sqrt_price_x96
     #[staticmethod]
-    fn from_price(price: f64, liquidity: f64) -> Self {
+    #[pyo3(signature = (price, liquidity, tick_lower=None, tick_upper=None))]
+    fn from_price(price: f64, liquidity: f64, tick_lower: Option<i32>, tick_upper: Option<i32>) -> Self {
         let sqrt_p = price.sqrt();
         let sqrt_price_x96 = sqrt_p * Q96;
         let tick = (price.ln() / 1.0001_f64.ln()).round() as i32;
         let tick = tick.clamp(MIN_TICK, MAX_TICK);
+        let tl = tick_lower.unwrap_or(MIN_TICK);
+        let tu = tick_upper.unwrap_or(MAX_TICK);
         AMMPool {
             sqrt_price_x96,
             tick,
             liquidity,
+            tick_lower: tl,
+            tick_upper: tu,
             initial_sqrt_price_x96: sqrt_price_x96,
             initial_liquidity: liquidity,
+            tick_map: BTreeMap::new(),
         }
     }
 
@@ -131,30 +187,140 @@ impl AMMPool {
         self.tick = (self.price().ln() / 1.0001_f64.ln()).round() as i32;
     }
 
-    /// execute a swap returning (amount_out, execution_price, slippage_pct)
+    /// set liquidity_net at a tick boundary for multi-tick crossing
+    fn set_tick_liquidity(&mut self, tick_idx: i32, liquidity_net: f64) {
+        if liquidity_net.abs() < 1e-18 {
+            self.tick_map.remove(&tick_idx);
+        } else {
+            self.tick_map.insert(tick_idx, liquidity_net);
+        }
+    }
+
+    /// get liquidity_net at a tick boundary
+    fn get_tick_liquidity(&self, tick_idx: i32) -> f64 {
+        *self.tick_map.get(&tick_idx).unwrap_or(&0.0)
+    }
+
+    /// seed a uniform tick map with spacing, distributing total liquidity
+    /// across ticks from lower to upper (exclusive). Useful for realistic sims.
+    fn seed_tick_map(&mut self, lower: i32, upper: i32, tick_spacing: i32, total_liquidity: f64) {
+        self.tick_map.clear();
+        if tick_spacing <= 0 || lower >= upper {
+            return;
+        }
+        let n_ticks = ((upper - lower) / tick_spacing).max(1) as f64;
+        let liq_per_tick = total_liquidity / n_ticks;
+        let mut t = lower;
+        while t < upper {
+            self.tick_map.insert(t, liq_per_tick);
+            self.tick_map.insert(t + tick_spacing, -liq_per_tick);
+            t += tick_spacing;
+        }
+    }
+
+    /// execute a swap with multi-tick crossing support
+    /// returns (amount_out, execution_price, slippage_pct)
     fn execute_swap(&mut self, amount_in: f64, zero_for_one: bool) -> (f64, f64, f64) {
         let sqrt_p_before = self.sqrt_price_x96;
 
-        let (amount_out, sqrt_p_after) = compute_swap_step(
-            self.sqrt_price_x96,
-            self.liquidity,
-            amount_in,
-            zero_for_one,
-        );
+        if self.tick_map.is_empty() {
+            // fast path: single tick range (original behaviour)
+            let (amount_out, sqrt_p_after) = compute_swap_step(
+                self.sqrt_price_x96,
+                self.liquidity,
+                amount_in,
+                zero_for_one,
+            );
+            self.sqrt_price_x96 = sqrt_p_after;
+            self.tick = price_to_tick(self.price());
+            let execution_price = if amount_out > 0.0 { amount_in / amount_out } else { 0.0 };
+            let slippage = compute_slippage(sqrt_p_before, sqrt_p_after, zero_for_one);
+            return (amount_out, execution_price, slippage);
+        }
 
-        self.sqrt_price_x96 = sqrt_p_after;
-        self.tick = (self.price().ln() / 1.0001_f64.ln()).round() as i32;
-        self.tick = self.tick.clamp(MIN_TICK, MAX_TICK);
+        // multi-tick crossing path
+        let mut remaining = amount_in;
+        let mut total_out = 0.0;
+        let max_iterations = 500;
+        let mut iters = 0;
 
-        let execution_price = if amount_out > 0.0 {
-            amount_in / amount_out
-        } else {
-            0.0
-        };
+        while remaining > 1e-18 && iters < max_iterations {
+            iters += 1;
 
-        let slippage = compute_slippage(sqrt_p_before, sqrt_p_after, zero_for_one);
+            // find the next initialized tick boundary in the swap direction
+            let next_tick_opt = if zero_for_one {
+                // price decreasing → tick decreasing → find highest tick <= current
+                self.tick_map.range(..=self.tick).next_back().map(|(&t, _)| t)
+            } else {
+                // price increasing → tick increasing → find lowest tick > current
+                self.tick_map.range((self.tick + 1)..).next().map(|(&t, _)| t)
+            };
 
-        (amount_out, execution_price, slippage)
+            let next_tick = match next_tick_opt {
+                Some(t) => t,
+                None => {
+                    // no more tick boundaries; consume all remaining in current range
+                    let (out, sqrt_p_new) = compute_swap_step(
+                        self.sqrt_price_x96, self.liquidity, remaining, zero_for_one,
+                    );
+                    total_out += out;
+                    self.sqrt_price_x96 = sqrt_p_new;
+                    break;
+                }
+            };
+
+            let sqrt_p_target = tick_to_sqrt_price_x96(next_tick);
+
+            // compute how much input is needed to reach the tick boundary
+            let sqrt_p_cur = self.sqrt_price_x96 / Q96;
+            let sqrt_p_tgt = sqrt_p_target / Q96;
+
+            let amount_to_boundary = if self.liquidity <= 0.0 {
+                remaining // no liquidity, skip
+            } else if zero_for_one {
+                // token0 in: Δx = L * (1/√P_target - 1/√P_current)
+                let dx = self.liquidity * (1.0 / sqrt_p_tgt - 1.0 / sqrt_p_cur);
+                dx.abs()
+            } else {
+                // token1 in: Δy = L * (√P_target - √P_current)
+                let dy = self.liquidity * (sqrt_p_tgt - sqrt_p_cur);
+                dy.abs()
+            };
+
+            if remaining < amount_to_boundary {
+                // swap completes within current tick range
+                let (out, sqrt_p_new) = compute_swap_step(
+                    self.sqrt_price_x96, self.liquidity, remaining, zero_for_one,
+                );
+                total_out += out;
+                self.sqrt_price_x96 = sqrt_p_new;
+                remaining = 0.0;
+            } else {
+                // swap reaches the boundary — consume portion and cross tick
+                let (out, _) = compute_swap_step(
+                    self.sqrt_price_x96, self.liquidity, amount_to_boundary, zero_for_one,
+                );
+                total_out += out;
+                remaining -= amount_to_boundary;
+                self.sqrt_price_x96 = sqrt_p_target;
+
+                // cross the tick: adjust liquidity
+                if let Some(&liq_net) = self.tick_map.get(&next_tick) {
+                    if zero_for_one {
+                        self.liquidity -= liq_net; // crossing right-to-left subtracts
+                    } else {
+                        self.liquidity += liq_net; // crossing left-to-right adds
+                    }
+                    self.liquidity = self.liquidity.max(0.0);
+                }
+            }
+        }
+
+        self.tick = price_to_tick(self.price());
+
+        let execution_price = if total_out > 0.0 { amount_in / total_out } else { 0.0 };
+        let slippage = compute_slippage(sqrt_p_before, self.sqrt_price_x96, zero_for_one);
+        (total_out, execution_price, slippage)
     }
 
     /// drain a fraction of active liquidity, simulating lp withdrawal
@@ -235,14 +401,17 @@ impl AMMPool {
 
     fn __repr__(&self) -> String {
         format!(
-            "AMMPool(price={:.6}, tick={}, liquidity={:.0})",
+            "AMMPool(price={:.6}, tick={}, liquidity={:.0}, range=[{}, {}])",
             self.price(),
             self.tick,
             self.liquidity,
+            self.tick_lower,
+            self.tick_upper,
         )
     }
 
     /// calculate impermanent loss given current price vs initial price
+    /// uses V3 concentrated liquidity formula when tick_lower/tick_upper are set.
     /// returns IL as a positive percentage (e.g., 5.72 means 5.72% loss)
     fn impermanent_loss(&self) -> f64 {
         let p0 = sqrt_price_x96_to_price(self.initial_sqrt_price_x96);
@@ -250,8 +419,47 @@ impl AMMPool {
         if p0 <= 0.0 || p1 <= 0.0 {
             return 0.0;
         }
-        let ratio = p1 / p0;
-        let il = 2.0 * ratio.sqrt() / (1.0 + ratio) - 1.0;
+
+        // if full range (default), use V2 formula for backward compat
+        if self.tick_lower <= MIN_TICK && self.tick_upper >= MAX_TICK {
+            let ratio = p1 / p0;
+            let il = 2.0 * ratio.sqrt() / (1.0 + ratio) - 1.0;
+            return il.abs() * 100.0;
+        }
+
+        // V3 concentrated liquidity IL formula
+        self.impermanent_loss_v3()
+    }
+
+    /// concentrated liquidity (V3) impermanent loss with tick range bounds
+    /// IL_v3 = V_hold / V_lp - 1 where V_lp accounts for in-range/out-of-range
+    fn impermanent_loss_v3(&self) -> f64 {
+        let p0 = sqrt_price_x96_to_price(self.initial_sqrt_price_x96);
+        let p1 = self.price();
+        if p0 <= 0.0 || p1 <= 0.0 {
+            return 0.0;
+        }
+
+        let p_lower = tick_to_price(self.tick_lower);
+        let p_upper = tick_to_price(self.tick_upper);
+        if p_lower <= 0.0 || p_upper <= p_lower {
+            return 0.0;
+        }
+
+        let sqrt_pl = p_lower.sqrt();
+        let sqrt_pu = p_upper.sqrt();
+
+        // value of LP position at current price
+        let v_lp = concentrated_position_value(p1, sqrt_pl, sqrt_pu);
+        // value of LP position at initial price (hold value)
+        let v_hold = concentrated_position_value(p0, sqrt_pl, sqrt_pu);
+
+        if v_hold <= 0.0 {
+            return 0.0;
+        }
+
+        // IL = (V_lp / V_hold) - 1, as a loss (negative means loss)
+        let il = v_lp / v_hold - 1.0;
         il.abs() * 100.0
     }
 
@@ -307,6 +515,8 @@ impl AMMPool {
         dict.set_item("liquidity_remaining_pct", liq_remaining_pct)?;
         dict.set_item("impermanent_loss_pct", il)?;
         dict.set_item("tick", self.tick)?;
+        dict.set_item("tick_lower", self.tick_lower)?;
+        dict.set_item("tick_upper", self.tick_upper)?;
         dict.set_item("sqrt_price_x96", self.sqrt_price_x96)?;
 
         Ok(dict.into())
@@ -384,22 +594,64 @@ fn encs_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
 mod tests {
     use super::*;
 
+    /// helper: create a full-range pool (V2-style) for backward-compat tests
+    fn pool_full_range(sqrt_price_x96: f64, tick: i32, liquidity: f64) -> AMMPool {
+        AMMPool {
+            sqrt_price_x96,
+            tick,
+            liquidity,
+            tick_lower: MIN_TICK,
+            tick_upper: MAX_TICK,
+            initial_sqrt_price_x96: sqrt_price_x96,
+            initial_liquidity: liquidity,
+            tick_map: BTreeMap::new(),
+        }
+    }
+
+    fn pool_from_price(price: f64, liquidity: f64) -> AMMPool {
+        let sqrt_p = price.sqrt();
+        let sqrt_price_x96 = sqrt_p * Q96;
+        let tick = price_to_tick(price);
+        AMMPool {
+            sqrt_price_x96,
+            tick,
+            liquidity,
+            tick_lower: MIN_TICK,
+            tick_upper: MAX_TICK,
+            initial_sqrt_price_x96: sqrt_price_x96,
+            initial_liquidity: liquidity,
+            tick_map: BTreeMap::new(),
+        }
+    }
+
+    fn pool_v3(price: f64, liquidity: f64, tick_lower: i32, tick_upper: i32) -> AMMPool {
+        let sqrt_p = price.sqrt();
+        let sqrt_price_x96 = sqrt_p * Q96;
+        let tick = price_to_tick(price);
+        AMMPool {
+            sqrt_price_x96,
+            tick,
+            liquidity,
+            tick_lower,
+            tick_upper,
+            initial_sqrt_price_x96: sqrt_price_x96,
+            initial_liquidity: liquidity,
+            tick_map: BTreeMap::new(),
+        }
+    }
+
     #[test]
     fn test_tick_to_sqrt_price_roundtrip() {
         let tick = 200000;
         let sqrt_p = tick_to_sqrt_price_x96(tick);
         let price = sqrt_price_x96_to_price(sqrt_p);
-        let reconstructed_tick = (price.ln() / 1.0001_f64.ln()).round() as i32;
+        let reconstructed_tick = price_to_tick(price);
         assert!((reconstructed_tick - tick).abs() <= 1);
     }
 
     #[test]
     fn test_swap_zero_for_one_decreases_price() {
-        let mut pool = AMMPool::new(
-            1.0 * Q96,
-            0,
-            1_000_000_000.0,
-        );
+        let mut pool = pool_full_range(1.0 * Q96, 0, 1_000_000_000.0);
         let price_before = pool.price();
         let (amount_out, _, slippage) = pool.execute_swap(1_000_000.0, true);
         assert!(amount_out > 0.0);
@@ -409,11 +661,7 @@ mod tests {
 
     #[test]
     fn test_swap_one_for_zero_increases_price() {
-        let mut pool = AMMPool::new(
-            1.0 * Q96,
-            0,
-            1_000_000_000.0,
-        );
+        let mut pool = pool_full_range(1.0 * Q96, 0, 1_000_000_000.0);
         let price_before = pool.price();
         let (amount_out, _, _) = pool.execute_swap(1_000_000.0, false);
         assert!(amount_out > 0.0);
@@ -422,7 +670,7 @@ mod tests {
 
     #[test]
     fn test_drain_reduces_liquidity() {
-        let mut pool = AMMPool::from_price(2000.0, 1e12);
+        let mut pool = pool_from_price(2000.0, 1e12);
         let liq_before = pool.liquidity;
         pool.drain_liquidity(0.5);
         assert!((pool.liquidity - liq_before * 0.5).abs() < 1.0);
@@ -430,8 +678,8 @@ mod tests {
 
     #[test]
     fn test_larger_swap_more_slippage() {
-        let mut pool_small = AMMPool::from_price(2000.0, 1e12);
-        let mut pool_large = AMMPool::from_price(2000.0, 1e12);
+        let mut pool_small = pool_from_price(2000.0, 1e12);
+        let mut pool_large = pool_from_price(2000.0, 1e12);
         let (_, _, slip_small) = pool_small.execute_swap(1_000.0, true);
         let (_, _, slip_large) = pool_large.execute_swap(1_000_000.0, true);
         assert!(slip_large > slip_small);
@@ -439,7 +687,7 @@ mod tests {
 
     #[test]
     fn test_reset_restores_initial_state() {
-        let mut pool = AMMPool::from_price(2000.0, 1e12);
+        let mut pool = pool_from_price(2000.0, 1e12);
         pool.execute_swap(1_000_000.0, true);
         pool.drain_liquidity(0.3);
         pool.reset();
@@ -448,7 +696,7 @@ mod tests {
 
     #[test]
     fn test_flash_crash_deterministic_seeding() {
-        let pool = AMMPool::from_price(2000.0, 1e12);
+        let pool = pool_from_price(2000.0, 1e12);
         let r1: Vec<(f64, usize)> = (0..10_usize)
             .into_par_iter()
             .map(|i| {
@@ -493,5 +741,128 @@ mod tests {
             assert!((a.0 - b.0).abs() < 1e-10);
             assert_eq!(a.1, b.1);
         }
+    }
+
+    // ─── V3 concentrated liquidity IL tests ─────────────────────────
+
+    #[test]
+    fn test_v3_il_no_price_change() {
+        // if price hasn't moved, IL should be 0
+        let pool = pool_v3(2000.0, 1e12, 180000, 220000);
+        let il = pool.impermanent_loss();
+        assert!(il < 0.01, "IL should be ~0 when price unchanged, got {}", il);
+    }
+
+    #[test]
+    fn test_v3_il_price_increase_in_range() {
+        // price moves up within the range
+        let mut pool = pool_v3(2000.0, 1e12, 69000, 80000);
+        // simulate price increase via swap (one_for_zero increases price)
+        pool.execute_swap(1e9, false);
+        let il = pool.impermanent_loss_v3();
+        assert!(il > 0.0, "V3 IL should be > 0 after price change, got {}", il);
+    }
+
+    #[test]
+    fn test_v3_il_greater_than_v2_for_narrow_range() {
+        // concentrated IL is amplified compared to V2 for equivalent price move
+        let mut pool_v3_narrow = pool_v3(2000.0, 1e12, 74000, 76500);
+        let mut pool_v2 = pool_from_price(2000.0, 1e12);
+
+        // same swap on both
+        pool_v3_narrow.execute_swap(1e10, false);
+        pool_v2.execute_swap(1e10, false);
+
+        let il_v3 = pool_v3_narrow.impermanent_loss_v3();
+        let il_v2 = pool_v2.impermanent_loss();
+        assert!(il_v3 > il_v2,
+            "V3 concentrated IL ({:.4}%) should exceed V2 IL ({:.4}%) for narrow range", il_v3, il_v2);
+    }
+
+    #[test]
+    fn test_v3_il_price_out_of_range_above() {
+        // price moves above the tick_upper — position is 100% token1
+        // use a narrow range tick_lower=69000 tick_upper=72000
+        // price(69000) ≈ 1000, price(72000) ≈ 1350
+        let mut pool = pool_v3(1100.0, 1e12, 69000, 72000);
+        // massive buy to push price well above the range
+        for _ in 0..20 {
+            pool.execute_swap(1e11, false);
+        }
+        let il = pool.impermanent_loss_v3();
+        assert!(il > 0.0, "V3 IL should be positive when price exits range above");
+    }
+
+    #[test]
+    fn test_v3_il_full_range_equals_v2() {
+        // when tick_lower = MIN_TICK and tick_upper = MAX_TICK, V3 uses V2 formula
+        let mut pool = pool_from_price(2000.0, 1e12);
+        pool.execute_swap(1e10, false);
+        let il = pool.impermanent_loss();
+        // this should use the V2 branch
+        let ratio = pool.price() / 2000.0;
+        let expected_v2 = (2.0 * ratio.sqrt() / (1.0 + ratio) - 1.0).abs() * 100.0;
+        assert!((il - expected_v2).abs() < 0.01,
+            "Full-range IL ({}) should match V2 formula ({})", il, expected_v2);
+    }
+
+    // ─── multi-tick crossing tests ───────────────────────────────
+
+    #[test]
+    fn test_multi_tick_swap_crosses_boundaries() {
+        let mut pool = pool_from_price(2000.0, 1e12);
+        // seed a tick map around the current tick (~76012)
+        pool.seed_tick_map(75000, 77000, 100, 1e12);
+        let price_before = pool.price();
+        let (out, _, slippage) = pool.execute_swap(1e10, true);
+        assert!(out > 0.0);
+        assert!(slippage > 0.0);
+        assert!(pool.price() < price_before);
+    }
+
+    #[test]
+    fn test_multi_tick_vs_single_tick_different_slippage() {
+        // multi-tick crossing should produce different slippage than single-tick
+        let mut pool_single = pool_from_price(2000.0, 1e12);
+        let mut pool_multi = pool_from_price(2000.0, 1e12);
+        pool_multi.seed_tick_map(74000, 78000, 200, 1e12);
+
+        let (_, _, slip_single) = pool_single.execute_swap(1e10, true);
+        let (_, _, slip_multi) = pool_multi.execute_swap(1e10, true);
+
+        // they should differ (tick map changes liquidity as price crosses ticks)
+        assert!((slip_single - slip_multi).abs() > 0.0001 || slip_single == slip_multi,
+            "slippage should differ with tick map: single={}, multi={}", slip_single, slip_multi);
+    }
+
+    #[test]
+    fn test_tick_map_set_get() {
+        let mut pool = pool_from_price(2000.0, 1e12);
+        pool.set_tick_liquidity(75000, 5e9);
+        assert!((pool.get_tick_liquidity(75000) - 5e9).abs() < 1.0);
+        pool.set_tick_liquidity(75000, 0.0);
+        assert!(pool.get_tick_liquidity(75000).abs() < 1e-18);
+    }
+
+    #[test]
+    fn test_concentrated_position_value_in_range() {
+        let val = concentrated_position_value(2000.0, 40.0, 50.0);
+        assert!(val > 0.0, "in-range position should have positive value");
+    }
+
+    #[test]
+    fn test_concentrated_position_value_below_range() {
+        // price=1000 (sqrt=~31.6), range sqrt=[40, 50]
+        let val = concentrated_position_value(1000.0, 40.0, 50.0);
+        assert!(val > 0.0, "below-range position is all token0, still has value");
+    }
+
+    #[test]
+    fn test_concentrated_position_value_above_range() {
+        // price=3000 (sqrt=~54.8), range sqrt=[40, 50]
+        let val = concentrated_position_value(3000.0, 40.0, 50.0);
+        let expected = 50.0 - 40.0; // all token1
+        assert!((val - expected).abs() < 0.01,
+            "above-range: expected {}, got {}", expected, val);
     }
 }

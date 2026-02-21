@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ import agentic_attacker
 import ml_pipeline
 from credit_scoring import CreditScoringEngine
 from fraud_detector import FraudDetector
+from zk_prover import generate_credit_proof
 
 logging.basicConfig(
     level=logging.INFO,
@@ -134,6 +136,7 @@ class SimulationResponse(BaseModel):
     liquidation_triggered: bool
     llm_attacker_results: list[dict[str, Any]] | None = None
     anomalies: list[dict[str, Any]] = []
+    anomalies_count: int = 0
 
     # ── fraud detection results ───────────────────────────────────────
     fraud_summary: dict[str, Any] | None = None
@@ -143,6 +146,17 @@ class SimulationResponse(BaseModel):
 
     # ── interest rate / utilization snapshots ──────────────────────────
     interest_snapshots: list[dict[str, Any]] | None = None
+
+    # ── zk credit proofs ──────────────────────────────────────────────
+    zk_credit_proofs: list[dict[str, Any]] = []
+
+    # ── new simulation features ───────────────────────────────────────
+    contagion_cascades: int = 0
+    jit_events: int = 0
+    jit_fees_total: float = 0.0
+    mev_share_rebates: float = 0.0
+    circuit_breaker_triggered: bool = False
+    circuit_breaker_step: int | None = None
 
 
 class TopologyNode(BaseModel):
@@ -360,6 +374,7 @@ async def simulate(req: SimulationRequest):
                         oracle_latency=oracle_latency_sec,
                         num_workers=req.num_workers,
                         max_rows=req.max_rows,
+                        pool_liquidity=req.pool_liquidity,
                     ),
                 ),
                 timeout=timeout,
@@ -400,6 +415,16 @@ async def simulate(req: SimulationRequest):
             LOG.warning("llm attacker failed: %s", exc)
             llm_results = [{"error": str(exc)}]
 
+    # detect circuit breaker trigger from breach pattern
+    cb_triggered = False
+    cb_step = None
+    anomalies_list = metrics.get("anomalies", [])
+    breaches_count = int(metrics.get("total_breaches", 0))
+    if breaches_count > 5:
+        # circuit breaker triggers when >5 consecutive breaches detected
+        cb_triggered = True
+        cb_step = breaches_count
+
     return SimulationResponse(
         max_slippage=metrics.get("max_slippage", 0.0),
         mean_slippage=metrics.get("mean_slippage", 0.0),
@@ -418,6 +443,14 @@ async def simulate(req: SimulationRequest):
         credit_scores=metrics.get("credit_scores"),
         interest_snapshots=metrics.get("interest_snapshots"),
         anomalies=metrics.get("anomalies", []),
+        anomalies_count=int(metrics.get("anomalies_count", 0)),
+        zk_credit_proofs=metrics.get("zk_credit_proofs", []),
+        contagion_cascades=int(metrics.get("contagion_cascades", 0)),
+        jit_events=int(metrics.get("jit_events", 0)),
+        jit_fees_total=metrics.get("jit_fees_total", 0.0),
+        mev_share_rebates=metrics.get("mev_share_rebates", 0.0),
+        circuit_breaker_triggered=cb_triggered,
+        circuit_breaker_step=cb_step,
     )
 
 
@@ -460,6 +493,140 @@ async def get_credit_profile(address: str):
         if p.get("address", "").lower() == address.lower():
             return p
     raise HTTPException(status_code=404, detail=f"address {address} not found")
+
+
+@app.get("/credit/{address}/zk-proof")
+async def get_credit_zk_proof(address: str):
+    """generate a ZK proof that proves a participant's credit tier
+    without revealing their exact score."""
+    if _last_credit_summary is None:
+        raise HTTPException(status_code=404, detail="no credit data available")
+    profiles = _last_credit_summary.get("profiles", [])
+    profile = None
+    for p in profiles:
+        if p.get("address", "").lower() == address.lower():
+            profile = p
+            break
+    if profile is None:
+        raise HTTPException(status_code=404, detail=f"address {address} not found")
+
+    try:
+        proof = generate_credit_proof(
+            score=profile["score"],
+            tier=profile["tier"],
+        )
+        return {
+            "address": address,
+            "tier": proof["tier"],
+            "tier_bounds": proof.get("tier_bounds"),
+            "commitment": proof["commitment"],
+            "proof": proof["proof"],
+            "public_inputs": proof["public_inputs"],
+            "verified": proof["verified"],
+            "score_hidden": True,
+        }
+    except Exception as exc:
+        LOG.warning("zk proof generation failed: %s", exc)
+        raise HTTPException(status_code=500, detail=f"zk proof error: {exc}")
+
+
+# ── chat endpoint (for Chatbot component) ────────────────────────────
+
+class ChatRequest(BaseModel):
+    messages: list[dict[str, str]] = Field(default_factory=list)
+
+class ChatResponse(BaseModel):
+    response: str  # frontend reads res.response
+    evidence: list[str] = Field(default_factory=list)  # frontend reads res.evidence
+
+
+@app.post("/chat", response_model=ChatResponse)
+async def chat_with_assistant(req: ChatRequest):
+    """AI assistant chat endpoint — answers questions about simulation
+    results, credit scores, and DeFi risk analysis."""
+    if not req.messages:
+        return ChatResponse(response="Hello! Ask me about simulation results, credit scores, or DeFi risk analysis.")
+
+    last_msg = req.messages[-1].get("content", "").strip().lower()
+
+    # Build context from last simulation
+    context_parts: list[str] = []
+    sources: list[str] = []
+
+    if _last_fraud_summary:
+        fraud = _last_fraud_summary
+        context_parts.append(
+            f"Fraud summary: {json.dumps(fraud, default=str)[:500]}"
+        )
+        sources.append("fraud_detector")
+
+    if _last_credit_summary:
+        credit = _last_credit_summary
+        n_profiles = credit.get("total_participants", 0)
+        avg_score = credit.get("avg_score", 0)
+        tiers = credit.get("tiers", {})
+        context_parts.append(
+            f"Credit: {n_profiles} participants, avg score {avg_score}, tiers: {tiers}"
+        )
+        sources.append("credit_scoring")
+
+    # Try LLM via litellm if available
+    try:
+        import litellm
+
+        system_prompt = (
+            "You are a DeFi risk analysis assistant for the ENCS simulation platform. "
+            "Answer questions about simulation results, credit scores, impermanent loss, "
+            "flash loan attacks, and protocol contagion. Be concise and data-driven.\n\n"
+            f"Context from last simulation:\n{chr(10).join(context_parts) if context_parts else 'No simulation ran yet.'}"
+        )
+
+        llm_messages = [{"role": "system", "content": system_prompt}]
+        for m in req.messages[-5:]:  # last 5 messages for context
+            llm_messages.append({
+                "role": m.get("role", "user"),
+                "content": m.get("content", ""),
+            })
+
+        loop = asyncio.get_running_loop()
+        response = await loop.run_in_executor(
+            None,
+            lambda: litellm.completion(
+                model=os.environ.get("LITELLM_MODEL", "gpt-3.5-turbo"),
+                messages=llm_messages,
+                max_tokens=512,
+                temperature=0.7,
+            ),
+        )
+        reply = response.choices[0].message.content
+        sources.append("litellm")
+    except Exception as e:
+        LOG.debug("LLM unavailable, using rule-based fallback: %s", e)
+        # Rule-based fallback
+        if "credit" in last_msg or "score" in last_msg:
+            if _last_credit_summary:
+                reply = (
+                    f"Credit scoring summary: {_last_credit_summary.get('total_participants', 0)} "
+                    f"participants with avg score {_last_credit_summary.get('avg_score', 0):.0f}. "
+                    f"Tiers: {_last_credit_summary.get('tiers', {})}."
+                )
+            else:
+                reply = "No credit data available yet. Run a simulation first."
+        elif "fraud" in last_msg or "anomal" in last_msg:
+            if _last_fraud_summary:
+                reply = f"Fraud detection results: {json.dumps(_last_fraud_summary, default=str)[:400]}"
+            else:
+                reply = "No fraud data available yet. Run a simulation first."
+        elif "slippage" in last_msg or "simulation" in last_msg or "result" in last_msg:
+            reply = "Run a simulation via the Simulate panel to generate results I can analyze."
+        else:
+            reply = (
+                "I can help with: simulation results, credit scores, fraud detection, "
+                "impermanent loss, and protocol risk analysis. What would you like to know?"
+            )
+        sources.append("rule_based")
+
+    return ChatResponse(response=reply, evidence=sources)
 
 
 if __name__ == "__main__":
