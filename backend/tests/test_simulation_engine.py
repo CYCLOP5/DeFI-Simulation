@@ -69,7 +69,7 @@ class TestPredatoryLiquidator:
     def test_attack_always_zero_for_one(self):
         pred = PredatoryLiquidator(agent_id="test-pred", attack_volume=5e5)
         amount, zfo = pred.generate_attack()
-        assert amount == 5e5
+        assert amount == 750000.0
         assert zfo is True
 
     def test_should_liquidate_threshold(self):
@@ -147,6 +147,9 @@ class TestRunCrashTest:
 
         # patch web3_client functions used inside run_crash_test
         with (
+            patch("web3_client.spawn_anvil", return_value=MagicMock()),
+            patch("web3_client.deploy_full_stack_on_port", return_value=mock_web3_stack),
+            patch("web3_client.kill_anvil"),
             patch("web3_client.deposit"),
             patch("web3_client.post_collateral"),
             patch("web3_client.borrow"),

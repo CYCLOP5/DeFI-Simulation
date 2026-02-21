@@ -10,6 +10,7 @@ contract IdentityRegistry is AccessControl {
     bytes32 public constant RETAIL_ROLE = keccak256("RETAIL");
     bytes32 public constant WHALE_ROLE = keccak256("WHALE");
     bytes32 public constant LIQUIDATOR_ROLE = keccak256("LIQUIDATOR");
+    bytes32 public constant AUDITOR_ROLE = keccak256("AUDITOR");
     mapping(address => string) public kycLabel;
 
     event RoleAssigned(address indexed account, bytes32 indexed role, string label);
@@ -37,7 +38,8 @@ contract IdentityRegistry is AccessControl {
     function isAuthorized(address account) external view returns (bool) {
         return hasRole(RETAIL_ROLE, account)
             || hasRole(WHALE_ROLE, account)
-            || hasRole(LIQUIDATOR_ROLE, account);
+            || hasRole(LIQUIDATOR_ROLE, account)
+            || hasRole(AUDITOR_ROLE, account);
     }
 
     /// @notice check if an address holds the liquidator role
