@@ -1,0 +1,65 @@
+# ── python ────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+*.egg
+dist/
+build/
+.eggs/
+*.so
+
+# ── environment / secrets ─────────────────────────────────────────────
+.env
+.env.local
+.env.*.local
+*.pem
+
+# ── data (raw datasets, etl output, model artifacts) ──────────────────
+backend/data/raw/
+backend/data/output/
+backend/data_output/
+
+# ── rust / cargo ──────────────────────────────────────────────────────
+backend/encs_rust/target/
+backend/rust_core/target/
+*.rlib
+
+# ── foundry / solidity ────────────────────────────────────────────────
+backend/blockchain/out/
+backend/blockchain/cache/
+backend/blockchain/lib/
+backend/blockchain/.gitmodules
+broadcast/
+
+# ── node / frontend ──────────────────────────────────────────────────
+node_modules/
+frontend/dist/
+frontend/.vercel/
+frontend/package-lock.json
+.pnp.*
+.yarn/
+
+# ── ide / editor ──────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# ── jupyter / ml ──────────────────────────────────────────────────────
+.ipynb_checkpoints/
+*.pt
+*.pth
+*.ckpt
+wandb/
+runs/
+lightning_logs/
+
+# ── misc ──────────────────────────────────────────────────────────────
+*.log
+*.bak
+*.tmp
+.cache/
