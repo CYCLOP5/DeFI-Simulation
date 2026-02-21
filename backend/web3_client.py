@@ -225,6 +225,60 @@ def get_position(w3: Web3, pool: Contract, user_address: str) -> dict:
     return {"collateral": collateral, "debt": debt}
 
 
+def get_utilization_rate(w3: Web3, pool: Contract) -> int:
+    """query the current utilization rate (scaled 1e18)."""
+    return pool.functions.utilizationRate().call()
+
+
+def get_interest_rate(w3: Web3, pool: Contract) -> int:
+    """query the current interest rate from the utilization curve (scaled 1e18)."""
+    return pool.functions.currentInterestRate().call()
+
+
+def advance_blocks(w3: Web3, count: int) -> None:
+    """advance the Anvil chain by *count* blocks for interest accrual."""
+    w3.provider.make_request("anvil_mine", [hex(count)])
+
+
+def record_credit_event(
+    w3: Web3,
+    credit_contract: Contract,
+    caller_key: str,
+    event_type: str,
+    user_address: str,
+    amount: int = 0,
+    is_deposit: bool = True,
+) -> TxReceipt | None:
+    """record a credit event on-chain via CreditScoring.sol."""
+    addr = Web3.to_checksum_address(user_address)
+    if event_type == "borrow":
+        return _send_tx(w3, credit_contract, "recordBorrow", caller_key, addr, amount)
+    elif event_type == "repayment":
+        return _send_tx(w3, credit_contract, "recordRepayment", caller_key, addr, amount, True)
+    elif event_type == "liquidation":
+        return _send_tx(w3, credit_contract, "recordLiquidation", caller_key, addr)
+    elif event_type == "collateral":
+        return _send_tx(w3, credit_contract, "recordCollateralChange", caller_key, addr, amount, is_deposit)
+    return None
+
+
+def get_credit_score(w3: Web3, credit_contract: Contract, user_address: str) -> int:
+    """query the on-chain credit score (scaled 1e18)."""
+    return credit_contract.functions.getScore(
+        Web3.to_checksum_address(user_address)
+    ).call()
+
+
+def get_credit_multipliers(w3: Web3, credit_contract: Contract, user_address: str) -> dict:
+    """query all credit-derived multipliers (scaled 1e18)."""
+    addr = Web3.to_checksum_address(user_address)
+    return {
+        "borrow_multiplier": credit_contract.functions.borrowMultiplier(addr).call(),
+        "interest_multiplier": credit_contract.functions.interestMultiplier(addr).call(),
+        "collateral_multiplier": credit_contract.functions.collateralMultiplier(addr).call(),
+    }
+
+
 def deploy_full_stack(url: str = ANVIL_URL, initial_oracle_price: int = 10**18) -> dict:
     """deploy all three contracts and return addresses + contract objects.
 
@@ -237,6 +291,10 @@ def deploy_full_stack(url: str = ANVIL_URL, initial_oracle_price: int = 10**18) 
     admin_key = ANVIL_ACCOUNTS[0]
 
     registry, r_receipt = deploy_contract(w3, "IdentityRegistry", admin_key)
+    credit_scoring, cs_receipt = deploy_contract(
+        w3, "CreditScoring", admin_key,
+        registry.address,
+    )
     pool, p_receipt = deploy_contract(
         w3, "VulnerableLendingPool", admin_key,
         registry.address, initial_oracle_price,
@@ -246,18 +304,40 @@ def deploy_full_stack(url: str = ANVIL_URL, initial_oracle_price: int = 10**18) 
         pool.address,
     )
 
-    return {
+    # ── ZK privacy layer (optional — verifier + router) ──────────────
+    verifier = None
+    router = None
+    try:
+        verifier, v_receipt = deploy_contract(w3, "Groth16Verifier", admin_key)
+        router, ro_receipt = deploy_contract(
+            w3, "PrivateOrderRouter", admin_key,
+            verifier.address, registry.address, pool.address,
+        )
+    except Exception:
+        pass  # ZK artifacts may not be compiled yet
+
+    result = {
         "w3": w3,
         "registry": registry,
+        "credit_scoring": credit_scoring,
         "pool": pool,
         "exploit": exploit,
         "admin_key": admin_key,
         "addresses": {
             "registry": registry.address,
+            "credit_scoring": credit_scoring.address,
             "pool": pool.address,
             "exploit": exploit.address,
         },
     }
+
+    if verifier and router:
+        result["verifier"] = verifier
+        result["router"] = router
+        result["addresses"]["verifier"] = verifier.address
+        result["addresses"]["router"] = router.address
+
+    return result
 
 
 def deploy_full_stack_on_port(port: int) -> dict:

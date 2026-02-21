@@ -241,6 +241,136 @@ impl AMMPool {
             self.liquidity,
         )
     }
+
+    /// calculate impermanent loss given current price vs initial price
+    /// returns IL as a positive percentage (e.g., 5.72 means 5.72% loss)
+    fn impermanent_loss(&self) -> f64 {
+        let p0 = sqrt_price_x96_to_price(self.initial_sqrt_price_x96);
+        let p1 = self.price();
+        if p0 <= 0.0 || p1 <= 0.0 {
+            return 0.0;
+        }
+        let ratio = p1 / p0;
+        let il = 2.0 * ratio.sqrt() / (1.0 + ratio) - 1.0;
+        il.abs() * 100.0
+    }
+
+    /// compute liquidity depth curve: returns list of (price_multiplier, available_output)
+    /// simulates swaps at various sizes to show how liquidity degrades
+    fn liquidity_depth_curve(&self, num_points: usize, max_trade_fraction: f64) -> Vec<(f64, f64, f64)> {
+        let num_pts = num_points.max(5).min(100);
+        let max_frac = max_trade_fraction.clamp(0.001, 0.5);
+        let base_trade = self.liquidity * max_frac;
+        let mut results = Vec::with_capacity(num_pts);
+
+        for i in 1..=num_pts {
+            let frac = i as f64 / num_pts as f64;
+            let trade_size = base_trade * frac;
+
+            // simulate without modifying state
+            let (amount_out, sqrt_p_after) = compute_swap_step(
+                self.sqrt_price_x96,
+                self.liquidity,
+                trade_size,
+                true,
+            );
+            let slippage = compute_slippage(self.sqrt_price_x96, sqrt_p_after, true);
+            results.push((trade_size, amount_out, slippage));
+        }
+
+        results
+    }
+
+    /// get comprehensive pool metrics as dict for the simulation dashboard
+    fn pool_metrics(&self, py: Python<'_>) -> PyResult<PyObject> {
+        let dict = pyo3::types::PyDict::new(py);
+
+        let price = self.price();
+        let initial_price = sqrt_price_x96_to_price(self.initial_sqrt_price_x96);
+        let price_change_pct = if initial_price > 0.0 {
+            ((price - initial_price) / initial_price) * 100.0
+        } else {
+            0.0
+        };
+        let liq_remaining_pct = if self.initial_liquidity > 0.0 {
+            (self.liquidity / self.initial_liquidity) * 100.0
+        } else {
+            0.0
+        };
+        let il = self.impermanent_loss();
+
+        dict.set_item("current_price", price)?;
+        dict.set_item("initial_price", initial_price)?;
+        dict.set_item("price_change_pct", price_change_pct)?;
+        dict.set_item("current_liquidity", self.liquidity)?;
+        dict.set_item("initial_liquidity", self.initial_liquidity)?;
+        dict.set_item("liquidity_remaining_pct", liq_remaining_pct)?;
+        dict.set_item("impermanent_loss_pct", il)?;
+        dict.set_item("tick", self.tick)?;
+        dict.set_item("sqrt_price_x96", self.sqrt_price_x96)?;
+
+        Ok(dict.into())
+    }
+
+    /// simulate a liquidity withdrawal stress test
+    /// progressively drains liquidity and measures slippage at each step
+    /// returns time-to-drain (steps until >threshold slippage) and slippage curve
+    fn stress_test_withdrawal(
+        &self,
+        drain_rate: f64,       // fraction of liquidity removed per step
+        swap_size: f64,        // trade size at each step
+        threshold: f64,        // slippage threshold %
+        max_steps: usize,
+        py: Python<'_>,
+    ) -> PyResult<PyObject> {
+        let mut pool = self.clone();
+        let rate = drain_rate.clamp(0.001, 0.5);
+        let thresh = threshold.max(0.01);
+        let steps_limit = max_steps.max(10).min(10_000);
+
+        let mut slippage_curve: Vec<f64> = Vec::new();
+        let mut liquidity_curve: Vec<f64> = Vec::new();
+        let mut price_curve: Vec<f64> = Vec::new();
+        let mut il_curve: Vec<f64> = Vec::new();
+        let mut time_to_drain: usize = 0;
+        let mut breached = false;
+
+        for step in 0..steps_limit {
+            // drain liquidity
+            pool.drain_liquidity(rate);
+
+            // execute swap
+            let (_, _, slippage) = pool.execute_swap(swap_size, true);
+
+            slippage_curve.push(slippage);
+            liquidity_curve.push(pool.liquidity);
+            price_curve.push(pool.price());
+            il_curve.push(pool.impermanent_loss());
+
+            if slippage >= thresh && !breached {
+                time_to_drain = step + 1;
+                breached = true;
+            }
+
+            if pool.liquidity < pool.initial_liquidity * 0.01 {
+                break;
+            }
+        }
+
+        if !breached {
+            time_to_drain = slippage_curve.len();
+        }
+
+        let dict = pyo3::types::PyDict::new(py);
+        dict.set_item("slippage_curve", slippage_curve)?;
+        dict.set_item("liquidity_curve", liquidity_curve)?;
+        dict.set_item("price_curve", price_curve)?;
+        dict.set_item("il_curve", il_curve)?;
+        dict.set_item("time_to_drain_steps", time_to_drain)?;
+        dict.set_item("breached_threshold", breached)?;
+
+        Ok(dict.into())
+    }
 }
 
 #[pymodule]

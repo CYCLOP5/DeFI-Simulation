@@ -33,6 +33,8 @@ import mlflow
 import polars as pl
 
 import web3_client
+from credit_scoring import CreditScoringEngine
+from fraud_detector import FraudDetector
 from encs_rust import AMMPool
 
 # ── logging ───────────────────────────────────────────────────────────
@@ -61,6 +63,7 @@ NUM_WORKERS = multiprocessing.cpu_count() or 4
 
 DEFAULT_MAX_ROWS = 50_000         # sample cap for api-triggered runs
 MAX_LAYER2_BREACHES = 10           # cap on-chain liquidation attempts
+BLOCK_ADVANCE_PER_BREACH = 200     # advance anvil blocks between breaches for interest accrual
 
 
 # ── data loading ──────────────────────────────────────────────────────
@@ -237,11 +240,17 @@ def _run_crash_batch(
     batch_idx: int,
     port: int,
     oracle_latency: float,
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
     """process a batch of breaches against an ephemeral Anvil on *port*.
 
     lifecycle: spawn anvil → deploy stack → process breaches → kill anvil.
     each batch is fully isolated — no shared Web3 provider state.
+
+    returns dict with keys:
+      - results: list of per-breach result dicts
+      - credit_summary: credit scoring summary for this batch
+      - oracle_updates: list of oracle prices for fraud detection
+      - interest_snapshots: interest rate / utilization snapshots
     """
     proc = None
     try:
@@ -251,15 +260,26 @@ def _run_crash_batch(
         pool_contract = stack["pool"]
         registry = stack["registry"]
         admin_key = stack["admin_key"]
+        credit_contract = stack.get("credit_scoring")
 
         victim_key = web3_client.ANVIL_ACCOUNTS[1]
         liquidator_key = web3_client.ANVIL_ACCOUNTS[2]
         victim_addr = w3.eth.account.from_key(victim_key).address
         liquidator_addr = w3.eth.account.from_key(liquidator_key).address
 
-        deposit_amt = w3.to_wei(10, "ether")
-        collateral_amt = w3.to_wei(5, "ether")
-        borrow_amt = w3.to_wei(3, "ether")
+        # ── credit scoring engine (off-chain, fast) ───────────────────
+        credit_engine = CreditScoringEngine()
+        credit_engine.set_role(victim_addr, "borrower")
+        credit_engine.set_role(liquidator_addr, "liquidator")
+
+        base_deposit_amt = w3.to_wei(10, "ether")
+        base_collateral_amt = w3.to_wei(5, "ether")
+        base_borrow_amt = w3.to_wei(3, "ether")
+
+        # initial amounts (may be adjusted by credit multipliers)
+        deposit_amt = base_deposit_amt
+        collateral_amt = base_collateral_amt
+        borrow_amt = base_borrow_amt
 
         # grant KYC roles — RETAIL is required before deposit
         web3_client.assign_kyc_role(
@@ -275,7 +295,31 @@ def _run_crash_batch(
         web3_client.post_collateral(w3, pool_contract, victim_key, collateral_amt)
         web3_client.borrow(w3, pool_contract, victim_key, borrow_amt)
 
+        # ── record initial credit events ──────────────────────────────
+        ts = breaches_batch[0].get("timestamp", "") if breaches_batch else ""
+        credit_engine.record_collateral_change(victim_addr, float(collateral_amt), is_deposit=True, timestamp=ts)
+        credit_engine.record_borrow(victim_addr, float(borrow_amt), timestamp=ts)
+
+        # record on-chain credit events if contract is deployed
+        if credit_contract:
+            try:
+                web3_client.record_credit_event(
+                    w3, credit_contract, admin_key, "collateral",
+                    victim_addr, collateral_amt, is_deposit=True,
+                )
+                web3_client.record_credit_event(
+                    w3, credit_contract, admin_key, "borrow",
+                    victim_addr, borrow_amt,
+                )
+            except Exception:
+                pass  # on-chain credit recording is best-effort
+
+        # advance blocks so interest accrues meaningfully
+        web3_client.advance_blocks(w3, BLOCK_ADVANCE_PER_BREACH)
+
         results: list[dict[str, Any]] = []
+        oracle_updates: list[dict[str, Any]] = []
+        interest_snapshots: list[dict[str, Any]] = []
 
         for idx, breach in enumerate(breaches_batch):
             crash_factor = max(0.01, 1.0 - breach["slippage_pct"] / 100.0)
@@ -287,6 +331,13 @@ def _run_crash_batch(
                 w3, pool_contract, admin_key, new_oracle_price,
             )
 
+            # track oracle updates for fraud detection
+            oracle_updates.append({
+                "price": new_oracle_price,
+                "timestamp": breach.get("timestamp", ""),
+                "breach_idx": idx,
+            })
+
             if oracle_latency > 0:
                 time.sleep(oracle_latency)
 
@@ -296,6 +347,14 @@ def _run_crash_batch(
                 )
             except Exception:
                 health = 0
+
+            # capture interest rate and utilization before liquidation
+            try:
+                util_rate = web3_client.get_utilization_rate(w3, pool_contract)
+                interest_rate = web3_client.get_interest_rate(w3, pool_contract)
+            except Exception:
+                util_rate = 0
+                interest_rate = 0
 
             tx_hash = ""
             gas_used = 0
@@ -315,6 +374,24 @@ def _run_crash_batch(
 
             time_to_drain = time.perf_counter() - t0
 
+            # ── credit scoring: record liquidation ────────────────────
+            if liquidated:
+                credit_engine.record_liquidation(
+                    victim_addr,
+                    timestamp=breach.get("timestamp", ""),
+                )
+                if credit_contract:
+                    try:
+                        web3_client.record_credit_event(
+                            w3, credit_contract, admin_key, "liquidation",
+                            victim_addr,
+                        )
+                    except Exception:
+                        pass
+
+            # get current victim credit profile
+            victim_profile = credit_engine.get_profile(victim_addr)
+
             results.append({
                 "breach_idx":       idx,
                 "timestamp":        breach.get("timestamp", ""),
@@ -325,22 +402,75 @@ def _run_crash_batch(
                 "tx_hash":          tx_hash,
                 "gas_used":         gas_used,
                 "time_to_drain":    time_to_drain,
+                "credit_score":     victim_profile["score"],
+                "credit_tier":      victim_profile["tier"],
+                "utilization_rate": util_rate,
+                "interest_rate":    interest_rate,
+            })
+
+            interest_snapshots.append({
+                "breach_idx": idx,
+                "utilization_rate": util_rate,
+                "interest_rate": interest_rate,
             })
 
             if liquidated:
                 try:
-                    web3_client.deposit(w3, pool_contract, victim_key, deposit_amt)
-                    web3_client.post_collateral(w3, pool_contract, victim_key, collateral_amt)
-                    web3_client.borrow(w3, pool_contract, victim_key, borrow_amt)
+                    # restore oracle to unit price FIRST — otherwise the
+                    # borrow() call evaluates maxBorrow with the crashed
+                    # oracle and reverts "undercollateralized", leaving the
+                    # victim with 0 debt (healthFactor = uint256.max) for
+                    # every subsequent breach.
                     web3_client.update_oracle_price(
                         w3, pool_contract, admin_key, INITIAL_ORACLE,
                     )
+
+                    # dynamically adjust borrow/collateral based on credit score
+                    profile = credit_engine._get_or_create(victim_addr)
+                    adjusted_borrow = int(base_borrow_amt * profile.borrow_multiplier)
+                    adjusted_collateral = int(base_collateral_amt * profile.collateral_multiplier)
+
+                    web3_client.deposit(w3, pool_contract, victim_key, deposit_amt)
+                    web3_client.post_collateral(w3, pool_contract, victim_key, adjusted_collateral)
+                    web3_client.borrow(w3, pool_contract, victim_key, adjusted_borrow)
+
+                    # record credit events for the re-establishment
+                    re_ts = breach.get("timestamp", "")
+                    credit_engine.record_collateral_change(
+                        victim_addr, float(adjusted_collateral),
+                        is_deposit=True, timestamp=re_ts,
+                    )
+                    credit_engine.record_borrow(
+                        victim_addr, float(adjusted_borrow), timestamp=re_ts,
+                    )
+
+                    if credit_contract:
+                        try:
+                            web3_client.record_credit_event(
+                                w3, credit_contract, admin_key, "collateral",
+                                victim_addr, adjusted_collateral, is_deposit=True,
+                            )
+                            web3_client.record_credit_event(
+                                w3, credit_contract, admin_key, "borrow",
+                                victim_addr, adjusted_borrow,
+                            )
+                        except Exception:
+                            pass
+
+                    # advance blocks for interest accrual between breaches
+                    web3_client.advance_blocks(w3, BLOCK_ADVANCE_PER_BREACH)
+
                 except Exception as exc:
                     LOG.warning("layer 2 [batch %d]: failed to reset victim — %s",
                                 batch_idx, exc)
                     break
 
-        return results
+        return {
+            "results": results,
+            "credit_summary": credit_engine.get_summary(),
+            "oracle_updates": oracle_updates,
+            "interest_snapshots": interest_snapshots,
+        }
 
     finally:
         web3_client.kill_anvil(proc)
@@ -350,16 +480,27 @@ def run_crash_test(
     breaches: list[dict[str, Any]],
     oracle_latency: float,
     max_workers: int = 4,
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
     """fire real web3 transactions for every slippage breach.
 
     spawns parallel ephemeral Anvil instances — one per batch — so each
     worker has its own isolated blockchain state.  eliminates the old
     single-process bottleneck entirely.
+
+    returns dict with:
+      - on_chain_results: flat list of per-breach dicts
+      - credit_summaries: list of per-batch credit summaries
+      - oracle_updates: all oracle price changes (for fraud detection)
+      - interest_snapshots: utilization / interest rate snapshots
     """
     if not breaches:
         LOG.info("layer 2: no breaches to process")
-        return []
+        return {
+            "on_chain_results": [],
+            "credit_summaries": [],
+            "oracle_updates": [],
+            "interest_snapshots": [],
+        }
 
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -374,6 +515,9 @@ def run_crash_test(
              len(batches), len(breaches))
 
     all_results: list[dict[str, Any]] = []
+    all_credit_summaries: list[dict[str, Any]] = []
+    all_oracle_updates: list[dict[str, Any]] = []
+    all_interest_snapshots: list[dict[str, Any]] = []
 
     with ThreadPoolExecutor(max_workers=n_batches) as executor:
         futures = {
@@ -390,8 +534,12 @@ def run_crash_test(
         for future in as_completed(futures):
             batch_idx = futures[future]
             try:
-                batch_results = future.result()
+                batch_output = future.result()
+                batch_results = batch_output["results"]
                 all_results.extend(batch_results)
+                all_credit_summaries.append(batch_output["credit_summary"])
+                all_oracle_updates.extend(batch_output["oracle_updates"])
+                all_interest_snapshots.extend(batch_output["interest_snapshots"])
                 LOG.info("layer 2: batch %d completed (%d events, %d liquidated)",
                          batch_idx, len(batch_results),
                          sum(1 for r in batch_results if r["liquidated"]))
@@ -401,7 +549,12 @@ def run_crash_test(
     LOG.info("layer 2: completed %d on-chain events (%d liquidated)",
              len(all_results),
              sum(1 for r in all_results if r["liquidated"]))
-    return all_results
+    return {
+        "on_chain_results": all_results,
+        "credit_summaries": all_credit_summaries,
+        "oracle_updates": all_oracle_updates,
+        "interest_snapshots": all_interest_snapshots,
+    }
 
 
 # ── orchestrator ──────────────────────────────────────────────────────
@@ -493,8 +646,13 @@ def run_simulation(
 
     # ── layer 2:  crash test (on-chain liquidations) ──────────────────
     t_start_l2 = time.perf_counter()
-    on_chain = run_crash_test(breaches, oracle_latency, max_workers=crash_workers)
+    crash_output = run_crash_test(breaches, oracle_latency, max_workers=crash_workers)
     t_layer2 = time.perf_counter() - t_start_l2
+
+    on_chain = crash_output["on_chain_results"]
+    credit_summaries = crash_output["credit_summaries"]
+    oracle_updates = crash_output["oracle_updates"]
+    interest_snapshots = crash_output["interest_snapshots"]
 
     ttd_values = [r["time_to_drain"] for r in on_chain if r["liquidated"]]
     median_ttd = _median(ttd_values) if ttd_values else 0.0
@@ -504,6 +662,35 @@ def run_simulation(
     LOG.info("layer 2: %d liquidated in %.3fs  median_ttd=%.4fs  "
              "total_gas=%d",
              total_liquidated, t_layer2, median_ttd, total_gas)
+
+    # ── fraud detection (post-hoc on aggregated data) ─────────────────
+    LOG.info("fraud detection: analyzing %d swap events + %d oracle updates …",
+             len(all_results), len(oracle_updates))
+
+    fraud = FraudDetector()
+
+    # ingest layer 1 swap events
+    for event in all_results:
+        fraud.ingest_swap_event(event)
+
+    # ingest layer 2 oracle price manipulations
+    for ou in oracle_updates:
+        fraud.ingest_oracle_update(
+            price=float(ou["price"]),
+            timestamp=ou.get("timestamp", ""),
+        )
+
+    # ingest LP events from historical data if available
+    _ingest_lp_events(fraud, data_dir)
+
+    fraud_summary = fraud.get_summary()
+    LOG.info("fraud detection: %d alerts (%d critical, %d high)",
+             fraud_summary["total_alerts"],
+             fraud_summary["critical_count"],
+             fraud_summary["high_count"])
+
+    # ── aggregate credit scoring across batches ───────────────────────
+    merged_credit = _merge_credit_summaries(credit_summaries)
 
     metrics = {
         "max_slippage":      max_slippage,
@@ -515,6 +702,9 @@ def run_simulation(
         "total_gas":         float(total_gas),
         "layer1_seconds":    t_layer1,
         "layer2_seconds":    t_layer2,
+        "fraud_summary":     fraud_summary,
+        "credit_scores":     merged_credit,
+        "interest_snapshots": interest_snapshots,
     }
 
     LOG.info("═══ simulation complete ═══")
@@ -522,6 +712,51 @@ def run_simulation(
 
 
 # ── helpers ───────────────────────────────────────────────────────────
+
+def _ingest_lp_events(fraud: FraudDetector, data_dir: Path) -> None:
+    """load mint/burn parquets and feed them to the fraud detector."""
+    base = data_dir.parent  # e.g. data_output/uniswap
+    for event_type, subdir in [("mint", "mints"), ("burn", "burns")]:
+        lp_dir = base / subdir
+        if not lp_dir.exists():
+            continue
+        try:
+            lp_df = pl.scan_parquet(str(lp_dir / "*.parquet")).head(5000).collect(streaming=True)
+            for row in lp_df.iter_rows(named=True):
+                fraud.ingest_lp_event(
+                    actor=row.get("sender", row.get("owner", "unknown")),
+                    event_type=event_type,
+                    amount=abs(float(row.get("amount0", 0))),
+                    timestamp=row.get("timestamp", ""),
+                )
+        except Exception:
+            pass  # LP data is optional
+
+
+def _merge_credit_summaries(summaries: list[dict[str, Any]]) -> dict[str, Any]:
+    """merge per-batch credit summaries into a single aggregate."""
+    if not summaries:
+        return {"total_participants": 0, "profiles": [], "tiers": {}}
+
+    all_profiles: list[dict[str, Any]] = []
+    merged_tiers: dict[str, int] = {}
+    all_scores: list[float] = []
+
+    for s in summaries:
+        all_profiles.extend(s.get("profiles", []))
+        for tier, count in s.get("tiers", {}).items():
+            merged_tiers[tier] = merged_tiers.get(tier, 0) + count
+        for p in s.get("profiles", []):
+            all_scores.append(p["score"])
+
+    return {
+        "total_participants": len(all_profiles),
+        "avg_score": round(sum(all_scores) / len(all_scores), 2) if all_scores else 500.0,
+        "min_score": round(min(all_scores), 2) if all_scores else 500.0,
+        "max_score": round(max(all_scores), 2) if all_scores else 500.0,
+        "tiers": merged_tiers,
+        "profiles": sorted(all_profiles, key=lambda x: x["score"], reverse=True),
+    }
 
 def _median(values: list[float]) -> float:
     """compute median without numpy dependency."""

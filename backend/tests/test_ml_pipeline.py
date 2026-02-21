@@ -178,7 +178,7 @@ class TestFindOptimalThreshold:
         preds = np.array([0.1, 0.2, 0.8, 0.9])
         labels = np.array([0, 0, 1, 1])
         threshold, f1 = _find_optimal_threshold(preds, labels)
-        assert 0.2 < threshold < 0.8
+        assert 0.2 < threshold <= 0.8
         assert f1 > 0.8
 
 

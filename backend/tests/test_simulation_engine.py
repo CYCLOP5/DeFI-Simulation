@@ -133,7 +133,11 @@ class TestRunCrashTest:
 
     def test_no_breaches(self):
         results = run_crash_test([], oracle_latency=0.0)
-        assert results == []
+        assert isinstance(results, dict)
+        assert results["on_chain_results"] == []
+        assert results["credit_summaries"] == []
+        assert results["oracle_updates"] == []
+        assert results["interest_snapshots"] == []
 
     def test_with_breaches_mocked(self, mock_web3_stack):
         mock_w3 = mock_web3_stack["w3"]
@@ -154,6 +158,10 @@ class TestRunCrashTest:
             patch("web3_client.update_oracle_price"),
             patch("web3_client.liquidate", return_value=mock_receipt),
             patch("web3_client.get_health_factor", return_value=5 * 10**17),
+            patch("web3_client.advance_blocks"),
+            patch("web3_client.record_credit_event"),
+            patch("web3_client.get_utilization_rate", return_value=50),
+            patch("web3_client.get_interest_rate", return_value=5),
             patch("web3_client.ANVIL_ACCOUNTS", ["0x" + "00" * 32] * 5),
         ):
             breaches = [
@@ -162,8 +170,14 @@ class TestRunCrashTest:
             ]
             results = run_crash_test(breaches, oracle_latency=0.0)
 
-            assert len(results) == 2
-            for r in results:
+            assert isinstance(results, dict)
+            on_chain = results["on_chain_results"]
+            assert len(on_chain) == 2
+            for r in on_chain:
                 assert "liquidated" in r
                 assert "time_to_drain" in r
                 assert "gas_used" in r
+            # verify credit and interest data collected
+            assert len(results["oracle_updates"]) == 2
+            assert isinstance(results["credit_summaries"], list)
+            assert isinstance(results["interest_snapshots"], list)

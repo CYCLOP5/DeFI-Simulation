@@ -17,6 +17,8 @@ import uvicorn
 import simulation_engine
 import agentic_attacker
 import ml_pipeline
+from credit_scoring import CreditScoringEngine
+from fraud_detector import FraudDetector
 
 logging.basicConfig(
     level=logging.INFO,
@@ -119,6 +121,15 @@ class SimulationResponse(BaseModel):
     slippage_curve: list[SlippageCurve]
     liquidation_triggered: bool
     llm_attacker_results: list[dict[str, Any]] | None = None
+
+    # ── fraud detection results ───────────────────────────────────────
+    fraud_summary: dict[str, Any] | None = None
+
+    # ── dynamic credit scoring results ────────────────────────────────
+    credit_scores: dict[str, Any] | None = None
+
+    # ── interest rate / utilization snapshots ──────────────────────────
+    interest_snapshots: list[dict[str, Any]] | None = None
 
 
 class TopologyNode(BaseModel):
@@ -315,6 +326,11 @@ async def simulate(req: SimulationRequest):
         LOG.error("simulation failed: %s", exc)
         raise HTTPException(status_code=500, detail=f"simulation error: {exc}")
 
+    # cache fraud & credit summaries for standalone endpoints
+    global _last_fraud_summary, _last_credit_summary
+    _last_fraud_summary = metrics.get("fraud_summary")
+    _last_credit_summary = metrics.get("credit_scores")
+
     slippage_curve = _build_slippage_curve(
         base_volume=req.flash_loan_volume,
         base_slippage=metrics.get("max_slippage", 0.0),
@@ -348,7 +364,51 @@ async def simulate(req: SimulationRequest):
         slippage_curve=slippage_curve,
         liquidation_triggered=metrics.get("total_liquidated", 0) > 0,
         llm_attacker_results=llm_results,
+        fraud_summary=metrics.get("fraud_summary"),
+        credit_scores=metrics.get("credit_scores"),
+        interest_snapshots=metrics.get("interest_snapshots"),
     )
+
+
+# ── standalone fraud / credit endpoints ──────────────────────────────
+
+# Cache from last simulation run
+_last_fraud_summary: dict[str, Any] | None = None
+_last_credit_summary: dict[str, Any] | None = None
+
+
+@app.get("/fraud/summary")
+async def get_fraud_summary():
+    """return the fraud detection summary from the last simulation run."""
+    if _last_fraud_summary is None:
+        raise HTTPException(
+            status_code=404,
+            detail="no simulation has been run yet — fraud data unavailable",
+        )
+    return _last_fraud_summary
+
+
+@app.get("/credit/summary")
+async def get_credit_summary():
+    """return the credit scoring summary from the last simulation run."""
+    if _last_credit_summary is None:
+        raise HTTPException(
+            status_code=404,
+            detail="no simulation has been run yet — credit data unavailable",
+        )
+    return _last_credit_summary
+
+
+@app.get("/credit/{address}")
+async def get_credit_profile(address: str):
+    """return the credit profile for a specific participant address."""
+    if _last_credit_summary is None:
+        raise HTTPException(status_code=404, detail="no credit data available")
+    profiles = _last_credit_summary.get("profiles", [])
+    for p in profiles:
+        if p.get("address", "").lower() == address.lower():
+            return p
+    raise HTTPException(status_code=404, detail=f"address {address} not found")
 
 
 if __name__ == "__main__":

@@ -80,10 +80,13 @@ def mock_web3_stack():
 
     mock_registry = MagicMock()
 
+    mock_credit = MagicMock()
+
     stack = {
         "w3": mock_w3,
         "pool": mock_pool,
         "registry": mock_registry,
+        "credit_scoring": mock_credit,
         "exploit": MagicMock(),
         "admin_key": "0x" + "00" * 32,
         "addresses": {
