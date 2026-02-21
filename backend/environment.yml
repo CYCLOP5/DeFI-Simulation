@@ -1,0 +1,15 @@
+name: rust_eze_sim
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.11
+  - polars
+  - aiohttp
+  - fastapi
+  - uvicorn
+  - pydantic
+  - mlflow
+  - maturin
+  - imbalanced-learn
+  - networkx
