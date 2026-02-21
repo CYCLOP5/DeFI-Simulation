@@ -10,6 +10,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv(Path(__file__).resolve().parent / ".env")
+except ImportError:
+    pass
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
@@ -174,6 +180,10 @@ class SimulationResponse(BaseModel):
 
     # ── governance attack simulation ──────────────────────────────────
     governance_attack_results: list[dict[str, Any]] = []
+
+    # ── historical data ingestion ──────────────────────────────────
+    aave_events_ingested: int = 0
+    aave_event_breakdown: dict[str, int] = {}
 
     # ── ZK-SBT privacy layer ─────────────────────────────────────────
     zk_sbt_enabled: bool = False
@@ -356,7 +366,7 @@ async def explain_node_endpoint(node_id: str, top_k: int = 5):
 # ── concurrency guard: only one simulation at a time ─────────────────
 _simulation_lock: asyncio.Lock | None = None
 # base timeout for sampled runs; scales up when using the full dataset
-_BASE_TIMEOUT = 240  # seconds
+_BASE_TIMEOUT = 600  # seconds
 _FULL_DATASET_TIMEOUT = 900  # 15 min — 23.5 M rows take a while
 
 
@@ -482,6 +492,8 @@ async def simulate(req: SimulationRequest):
         sequencer_downtime_events=metrics.get("sequencer_downtime_events", []),
         governance_attack_results=metrics.get("governance_attack_results", []),
         zk_sbt_enabled=metrics.get("zk_sbt_enabled", False),
+        aave_events_ingested=int(metrics.get("aave_events_ingested", 0)),
+        aave_event_breakdown=metrics.get("aave_event_breakdown", {}),
     )
 
 
@@ -649,7 +661,7 @@ async def chat_with_assistant(req: ChatRequest):
         response = await loop.run_in_executor(
             None,
             lambda: litellm.completion(
-                model=os.environ.get("LITELLM_MODEL", "gpt-3.5-turbo"),
+                model="groq/openai/gpt-oss-20b",
                 messages=llm_messages,
                 max_tokens=512,
                 temperature=0.7,

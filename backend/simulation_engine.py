@@ -347,7 +347,7 @@ class LLMInstitutionalAgent:
     """
 
     agent_id: str
-    model: str = "groq/llama-3.1-8b-instant"
+    model: str = "groq/openai/gpt-oss-20b"
     max_trade_size: float = 500_000.0
     behavior: AgentBehaviorParams = field(default_factory=lambda: AgentBehaviorParams(
         risk_appetite=0.7, execution_speed=0.9, interest_rate_sensitivity=0.8,
@@ -1434,6 +1434,7 @@ def run_simulation(
         "jit_fees_total":    sum(r.get("jit_fees", 0) for r in all_results if r.get("source") == "jit-extract"),
         "mev_share_rebates": sum(r.get("mev_share_rebate", 0) for r in all_results),
         "aave_events_ingested": sum(aave_counts.values()) if aave_counts else 0,
+        "aave_event_breakdown": dict(aave_counts) if aave_counts else {},
         "ml_anomaly_summary":  ml_summary,
         "bad_debt_total":    total_bad_debt,
         "bad_debt_events":   len(bad_debt_events),
@@ -1441,7 +1442,7 @@ def run_simulation(
             "ContagionGAT (3-layer Graph Attention Network, PyTorch Geometric)",
             "IsolationForest (Unsupervised Anomaly Detection, scikit-learn)",
             "Statistical: Z-Score (variance-floor), EWMA, Shannon Entropy",
-        ] + (["LLM Institutional Agent (groq/llama-3.1-8b-instant)"] if llm_agent_rounds else []),
+        ] + (["LLM Institutional Agent (groq/openai/gpt-oss-20b)"] if llm_agent_rounds else []),
         "llm_agent_rounds": llm_agent_rounds or None,
         "sequencer_downtime_events": sequencer_downtime_events,
         "governance_attack_results": governance_attack_results,
