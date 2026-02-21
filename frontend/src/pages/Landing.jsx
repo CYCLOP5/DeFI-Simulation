@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import HeroGlobe from "../components/HeroGlobe";
 import Footer from "../components/Footer";
+import LaserFlowBoxExample from "../components/LaserFlowBoxExample";
 
 /* ── Fade-up animation wrapper ──────────────────────────────────── */
 function FadeUp({ children, delay = 0, className = "" }) {
@@ -174,7 +175,7 @@ function PillarCard({ icon: Icon, title, subtitle, description, borderClass, art
       whileInView={{ opacity: 1, y: 0 }}
       viewport={{ once: true, margin: "-60px" }}
       transition={{ duration: 0.6, delay }}
-      whileHover={{ y: -4, transition: { duration: 0.2 } }}
+      whileHover={{ y: -4, boxShadow: "0 8px 32px rgba(21, 228, 140, 0.10), 0 2px 12px rgba(21, 228, 140, 0.06)", transition: { duration: 0.2 } }}
       className={`glass rounded-xl p-5 ${borderClass} transition-all duration-300 cursor-default flex flex-col justify-between min-h-[280px]`}
     >
       <div>
@@ -252,9 +253,10 @@ export default function Landing() {
         {/* 3D Globe background — pushed to the right */}
         <motion.div
           style={{ y: globeY, opacity: globeOpacity }}
-          className="absolute right-[-10%] top-1/2 -translate-y-1/2 pointer-events-none"
+          className="absolute right-[-0%] top-1/2 -translate-y-1/2 pointer-events-none"
         >
-          <HeroGlobe className="h-[700px] w-[800px] opacity-50" />
+          {/* <HeroGlobe className="h-[700px] w-[800px] opacity-50" /> */}
+          <LaserFlowBoxExample />
         </motion.div>
 
         {/* Radial overlay */}
@@ -294,12 +296,12 @@ export default function Landing() {
             >
               <span className="block text-white/90">REDLINE:</span>
               <span className="block mt-2">
-                <span className="text-transparent bg-clip-text bg-gradient-to-r from-crisis-red via-neon-purple to-stability-green">
+                <span style={{ color: '#15e48c' }}>
                   Controlled Crash
                 </span>
               </span>
               <span className="block mt-1">
-                <span className="text-transparent bg-clip-text bg-gradient-to-r from-stability-green to-data-blue">
+                <span style={{ color: '#15e48c' }}>
                   Simulations
                 </span>
               </span>
@@ -394,13 +396,30 @@ export default function Landing() {
       </section>
 
       {/* ═══ FOUR PILLARS — BENTO GRID ═════════════════════════════ */}
-      <section className="py-24 px-6 lg:px-12">
-        <div className="mx-auto max-w-7xl">
+      <section className="relative py-24 px-6 lg:px-12 flex justify-center items-center overflow-hidden min-h-screen">
+
+        {/* 1. Background Layer: The Globe */}
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-0">
+          <motion.div
+            initial={{ opacity: 0, scale: 0.8 }}
+            whileInView={{ opacity: 0.4, scale: 1 }} /* Reduced opacity slightly for better card readability */
+            transition={{ duration: 1.5 }}
+          >
+            <HeroGlobe className="h-[800px] w-[900px]" />
+          </motion.div>
+
+          {/* Optional: Add a subtle radial gradient overlay to fade the globe edges into the background */}
+          <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,transparent_0%,#000_70%)] opacity-60" />
+        </div>
+
+        {/* 2. Foreground Layer: Feature Cards */}
+        <div className="relative z-10 mx-auto max-w-7xl">
           <FadeUp>
             <p className="text-[10px] font-[family-name:var(--font-mono)] uppercase tracking-[0.3em] text-stability-green mb-3">
               Engine Modules
             </p>
           </FadeUp>
+
           <FadeUp delay={0.1}>
             <h2 className="font-[family-name:var(--font-display)] text-4xl sm:text-5xl font-bold mb-14 leading-tight">
               Four Pillars of
@@ -421,6 +440,7 @@ export default function Landing() {
               art={<RustCodeArt />}
               delay={0}
             />
+            {/* ... other PillarCards ... */}
             <PillarCard
               icon={GitBranch}
               title="Contagion Model"
@@ -480,16 +500,16 @@ export default function Landing() {
                       {String(i + 1).padStart(2, "0")}
                     </span>
                     <AlertTriangle className={`h-4 w-4 shrink-0 ${item.severity === "CRITICAL" ? "text-crisis-red" :
-                        item.severity === "HIGH" ? "text-amber-warn" : "text-amber-warn/60"
+                      item.severity === "HIGH" ? "text-amber-warn" : "text-amber-warn/60"
                       }`} />
                     <span className="font-[family-name:var(--font-display)] text-sm font-semibold text-white truncate">
                       {item.protocol}
                     </span>
                     <span className={`text-[9px] font-[family-name:var(--font-mono)] tracking-[0.15em] uppercase px-2 py-0.5 rounded-full ${item.severity === "CRITICAL"
-                        ? "bg-crisis-red/10 text-crisis-red border border-crisis-red/20"
-                        : item.severity === "HIGH"
-                          ? "bg-amber-warn/10 text-amber-warn border border-amber-warn/20"
-                          : "bg-amber-warn/5 text-amber-warn/70 border border-amber-warn/10"
+                      ? "bg-crisis-red/10 text-crisis-red border border-crisis-red/20"
+                      : item.severity === "HIGH"
+                        ? "bg-amber-warn/10 text-amber-warn border border-amber-warn/20"
+                        : "bg-amber-warn/5 text-amber-warn/70 border border-amber-warn/10"
                       }`}>
                       {item.severity}
                     </span>
@@ -502,7 +522,7 @@ export default function Landing() {
                       color={item.risk >= 0.9 ? "#FF2A6D" : item.risk >= 0.8 ? "#ffaa00" : "#00E676"}
                     />
                     <span className={`font-[family-name:var(--font-mono)] text-lg font-bold tabular-nums ${item.risk >= 0.9 ? "text-crisis-red text-glow-red" :
-                        item.risk >= 0.8 ? "text-amber-warn" : "text-stability-green"
+                      item.risk >= 0.8 ? "text-amber-warn" : "text-stability-green"
                       }`}>
                       {item.risk.toFixed(2)}
                     </span>

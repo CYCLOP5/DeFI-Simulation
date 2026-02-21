@@ -1,0 +1,1 @@
+/media/windows/Hackathon-2025/SPIT/SPIT-hacks/low-taper-fade/backend/encs_rust/target/release/libencs_rust.so: /media/windows/Hackathon-2025/SPIT/SPIT-hacks/low-taper-fade/backend/encs_rust/src/lib.rs

@@ -1,0 +1,11 @@
+implementation=CPython
+version=3.11
+shared=true
+abi3=false
+lib_name=python3.11
+lib_dir=/home/vishal-barai/miniforge3/envs/rust_eze_sim/lib
+executable=/home/vishal-barai/miniforge3/envs/rust_eze_sim/bin/python
+pointer_width=64
+build_flags=
+python_framework_prefix=
+suppress_build_script_link_lines=false
