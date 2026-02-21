@@ -1,0 +1,262 @@
+"""web3 client for interacting with the private defi execution layer on anvil."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from web3 import Web3
+from web3.contract import Contract
+from web3.types import TxReceipt
+
+ANVIL_URL = "http://127.0.0.1:8545"
+
+ANVIL_ACCOUNTS = [
+    "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
+    "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d",
+    "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a",
+    "0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6",
+    "0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a",
+]
+
+FOUNDRY_OUT = Path(__file__).resolve().parent / "blockchain" / "out"
+
+
+def _load_abi(contract_name: str) -> list[dict]:
+    """load compiled abi from foundry out/ directory."""
+    artifact = FOUNDRY_OUT / f"{contract_name}.sol" / f"{contract_name}.json"
+    if not artifact.exists():
+        raise FileNotFoundError(f"artifact not found: {artifact}")
+    data = json.loads(artifact.read_text())
+    return data["abi"]
+
+
+def connect(url: str = ANVIL_URL) -> Web3:
+    """connect to anvil node, returns Web3 instance."""
+    w3 = Web3(Web3.HTTPProvider(url))
+    if not w3.is_connected():
+        raise ConnectionError(f"cannot connect to {url}")
+    return w3
+
+
+def load_contract(w3: Web3, contract_name: str, address: str) -> Contract:
+    """load a deployed contract by name and address."""
+    abi = _load_abi(contract_name)
+    return w3.eth.contract(address=Web3.to_checksum_address(address), abi=abi)
+
+
+def deploy_contract(
+    w3: Web3,
+    contract_name: str,
+    private_key: str,
+    *constructor_args: Any,
+    value: int = 0,
+) -> tuple[Contract, TxReceipt]:
+    """deploy a contract from foundry artifacts, returns (contract, receipt)."""
+    artifact_path = FOUNDRY_OUT / f"{contract_name}.sol" / f"{contract_name}.json"
+    data = json.loads(artifact_path.read_text())
+    abi = data["abi"]
+    bytecode = data["bytecode"]["object"]
+
+    account = w3.eth.account.from_key(private_key)
+    factory = w3.eth.contract(abi=abi, bytecode=bytecode)
+
+    tx = factory.constructor(*constructor_args).build_transaction({
+        "from": account.address,
+        "nonce": w3.eth.get_transaction_count(account.address),
+        "gas": 5_000_000,
+        "gasPrice": w3.eth.gas_price,
+        "value": value,
+    })
+
+    signed = w3.eth.account.sign_transaction(tx, private_key)
+    tx_hash = w3.eth.send_raw_transaction(signed.raw_transaction)
+    receipt = w3.eth.wait_for_transaction_receipt(tx_hash)
+
+    contract = w3.eth.contract(address=receipt.contractAddress, abi=abi)
+    return contract, receipt
+
+
+def _send_tx(
+    w3: Web3,
+    contract: Contract,
+    fn_name: str,
+    private_key: str,
+    *args: Any,
+    value: int = 0,
+) -> TxReceipt:
+    """build, sign, and send a contract transaction."""
+    account = w3.eth.account.from_key(private_key)
+    fn = getattr(contract.functions, fn_name)(*args)
+
+    tx = fn.build_transaction({
+        "from": account.address,
+        "nonce": w3.eth.get_transaction_count(account.address),
+        "gas": 3_000_000,
+        "gasPrice": w3.eth.gas_price,
+        "value": value,
+    })
+
+    signed = w3.eth.account.sign_transaction(tx, private_key)
+    tx_hash = w3.eth.send_raw_transaction(signed.raw_transaction)
+    return w3.eth.wait_for_transaction_receipt(tx_hash)
+
+
+def assign_kyc_role(
+    w3: Web3,
+    registry: Contract,
+    admin_key: str,
+    user_address: str,
+    role_name: str,
+    label: str,
+) -> TxReceipt:
+    """assign a kyc role (RETAIL, WHALE, LIQUIDATOR) to an address."""
+    role_hash = w3.keccak(text=role_name)
+    return _send_tx(
+        w3, registry, "assignRole", admin_key,
+        Web3.to_checksum_address(user_address), role_hash, label,
+    )
+
+
+def remove_kyc_role(
+    w3: Web3,
+    registry: Contract,
+    admin_key: str,
+    user_address: str,
+    role_name: str,
+) -> TxReceipt:
+    """remove a kyc role from an address."""
+    role_hash = w3.keccak(text=role_name)
+    return _send_tx(
+        w3, registry, "removeRole", admin_key,
+        Web3.to_checksum_address(user_address), role_hash,
+    )
+
+
+def deposit(
+    w3: Web3,
+    pool: Contract,
+    depositor_key: str,
+    amount_wei: int,
+) -> TxReceipt:
+    """deposit eth into the lending pool."""
+    return _send_tx(w3, pool, "deposit", depositor_key, value=amount_wei)
+
+
+def post_collateral(
+    w3: Web3,
+    pool: Contract,
+    user_key: str,
+    amount_wei: int,
+) -> TxReceipt:
+    """post eth collateral for borrowing."""
+    return _send_tx(w3, pool, "postCollateral", user_key, value=amount_wei)
+
+
+def borrow(
+    w3: Web3,
+    pool: Contract,
+    borrower_key: str,
+    amount_wei: int,
+) -> TxReceipt:
+    """borrow from the pool against posted collateral."""
+    return _send_tx(w3, pool, "borrow", borrower_key, amount_wei)
+
+
+def repay(
+    w3: Web3,
+    pool: Contract,
+    borrower_key: str,
+    amount_wei: int,
+) -> TxReceipt:
+    """repay outstanding debt."""
+    return _send_tx(w3, pool, "repay", borrower_key, value=amount_wei)
+
+
+def update_oracle_price(
+    w3: Web3,
+    pool: Contract,
+    caller_key: str,
+    new_price: int,
+) -> TxReceipt:
+    """update the oracle price (intentionally unprotected)."""
+    return _send_tx(w3, pool, "updateOraclePrice", caller_key, new_price)
+
+
+def liquidate(
+    w3: Web3,
+    pool: Contract,
+    liquidator_key: str,
+    target_address: str,
+) -> TxReceipt:
+    """liquidate an undercollateralized position."""
+    return _send_tx(
+        w3, pool, "liquidate", liquidator_key,
+        Web3.to_checksum_address(target_address),
+    )
+
+
+def trigger_flash_loan_attack(
+    w3: Web3,
+    exploit: Contract,
+    attacker_key: str,
+    target_address: str,
+) -> TxReceipt:
+    """execute the full flash loan exploit against a target borrower."""
+    return _send_tx(
+        w3, exploit, "attack", attacker_key,
+        Web3.to_checksum_address(target_address),
+    )
+
+
+def get_health_factor(w3: Web3, pool: Contract, user_address: str) -> int:
+    """query health factor of a position (scaled 1e18)."""
+    return pool.functions.healthFactor(
+        Web3.to_checksum_address(user_address)
+    ).call()
+
+
+def get_position(w3: Web3, pool: Contract, user_address: str) -> dict:
+    """query a user's collateral and debt."""
+    collateral, debt = pool.functions.positions(
+        Web3.to_checksum_address(user_address)
+    ).call()
+    return {"collateral": collateral, "debt": debt}
+
+
+def deploy_full_stack(url: str = ANVIL_URL) -> dict:
+    """deploy all three contracts and return addresses + contract objects."""
+    w3 = connect(url)
+    admin_key = ANVIL_ACCOUNTS[0]
+
+    registry, r_receipt = deploy_contract(w3, "IdentityRegistry", admin_key)
+    pool, p_receipt = deploy_contract(
+        w3, "VulnerableLendingPool", admin_key,
+        registry.address, 2000 * 10**18,
+    )
+    exploit, e_receipt = deploy_contract(
+        w3, "FlashLoanExploit", admin_key,
+        pool.address,
+    )
+
+    return {
+        "w3": w3,
+        "registry": registry,
+        "pool": pool,
+        "exploit": exploit,
+        "admin_key": admin_key,
+        "addresses": {
+            "registry": registry.address,
+            "pool": pool.address,
+            "exploit": exploit.address,
+        },
+    }
+
+
+if __name__ == "__main__":
+    print("deploying full stack to anvil...")
+    stack = deploy_full_stack()
+    for name, addr in stack["addresses"].items():
+        print(f"  {name:25s} {addr}")
+    print("done")
