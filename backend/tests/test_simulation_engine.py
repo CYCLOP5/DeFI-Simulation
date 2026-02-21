@@ -85,31 +85,32 @@ class TestPredatoryLiquidator:
 class TestWindTunnelChunk:
     """test the core multiprocessing worker function."""
 
-    def test_returns_list(self, sample_swap_rows, pool_params):
+    def test_returns_list(self, sample_swap_df, pool_params):
         results = _run_wind_tunnel_chunk(
-            sample_swap_rows, pool_params, attack_volume=1_000_000.0,
+            sample_swap_df, pool_params, attack_volume=1_000_000.0,
         )
         assert isinstance(results, list)
         assert len(results) > 0
 
-    def test_breach_field_present(self, sample_swap_rows, pool_params):
+    def test_breach_field_present(self, sample_swap_df, pool_params):
         results = _run_wind_tunnel_chunk(
-            sample_swap_rows, pool_params, attack_volume=1_000_000.0,
+            sample_swap_df, pool_params, attack_volume=1_000_000.0,
         )
         for r in results:
             assert "breach" in r
             assert "slippage_pct" in r
             assert "source" in r
 
-    def test_sources_are_labeled(self, sample_swap_rows, pool_params):
+    def test_sources_are_labeled(self, sample_swap_df, pool_params):
         results = _run_wind_tunnel_chunk(
-            sample_swap_rows, pool_params, attack_volume=1_000_000.0,
+            sample_swap_df, pool_params, attack_volume=1_000_000.0,
         )
         sources = {r["source"] for r in results}
         assert "historical" in sources  # at least some historical events
 
     def test_skips_zero_amount(self, pool_params):
-        rows = [
+        import polars as pl
+        df = pl.DataFrame([
             {
                 "timestamp": "2024-01-01T00:00:00",
                 "pool_id": "pool_a",
@@ -118,8 +119,8 @@ class TestWindTunnelChunk:
                 "amount0": 0.0,
                 "amount1": 0.0,
             },
-        ]
-        results = _run_wind_tunnel_chunk(rows, pool_params, attack_volume=1e6)
+        ])
+        results = _run_wind_tunnel_chunk(df, pool_params, attack_volume=1e6)
         # zero amount is skipped, so no historical results
         historical = [r for r in results if r["source"] == "historical"]
         assert len(historical) == 0

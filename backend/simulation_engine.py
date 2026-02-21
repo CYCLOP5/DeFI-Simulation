@@ -63,7 +63,7 @@ NUM_WORKERS = multiprocessing.cpu_count() or 4
 
 # ── memory safety caps ────────────────────────────────────────────────
 
-DEFAULT_MAX_ROWS = 50_000         # sample cap for api-triggered runs
+DEFAULT_MAX_ROWS = None           # None = use entire dataset (polars streams efficiently)
 MAX_LAYER2_BREACHES = 10           # cap on-chain liquidation attempts
 BLOCK_ADVANCE_PER_BREACH = 200     # advance anvil blocks between breaches for interest accrual
 
@@ -201,7 +201,7 @@ class MEVActor:
 # ── layer 1:  wind tunnel (multiprocessing worker) ────────────────────
 
 def _run_wind_tunnel_chunk(
-    rows: list[dict[str, Any]],
+    chunk_df: pl.DataFrame,
     pool_params: dict[str, Any],
     attack_volume: float,
 ) -> list[dict[str, Any]]:
@@ -211,9 +211,18 @@ def _run_wind_tunnel_chunk(
     its own AMMPool (no shared mutable state) and iterates every row to
     compute slippage at native speed.
 
+    *chunk_df* is a polars DataFrame slice.  polars serialises via Arrow
+    IPC when pickled for multiprocessing, keeping inter-process transfer
+    efficient (~3-5× smaller and faster than pickling python dicts).
+    we call to_dicts() locally inside the worker so only the chunk's
+    worth of python dicts exists in memory at any point.
+
     synthetic agent orders are injected between historical events to
     simulate retail noise and predatory pressure.
     """
+    rows: list[dict[str, Any]] = chunk_df.to_dicts()
+    del chunk_df  # free the Arrow buffer now that we have dicts
+
     pool = AMMPool(
         pool_params["sqrt_price_x96"],
         pool_params["tick"],
@@ -714,19 +723,19 @@ def run_simulation(
              pool_params["liquidity"])
 
     # ── partition into chunks for multiprocessing ─────────────────────
+    # polars DataFrames pickle via Arrow IPC — far more compact than
+    # pickling 23 M python dicts.  each worker converts only its own
+    # slice to dicts locally, so peak RAM is proportional to one chunk
+    # instead of the entire dataset.
     total_rows = df.height
     chunk_size = math.ceil(total_rows / num_workers)
-    all_rows = df.to_dicts()
 
-    # free the polars df now — we only need the python dicts from here
-    del df
-
-    chunks = [
-        all_rows[i : i + chunk_size]
+    chunks: list[pl.DataFrame] = [
+        df.slice(i, min(chunk_size, total_rows - i))
         for i in range(0, total_rows, chunk_size)
     ]
-    # free the flat list — workers only need their own chunk
-    del all_rows
+    # free the full df — workers only need their own slice
+    del df
     LOG.info("partitioned %d rows into %d chunks (≈%d rows each)",
              total_rows, len(chunks), chunk_size)
 

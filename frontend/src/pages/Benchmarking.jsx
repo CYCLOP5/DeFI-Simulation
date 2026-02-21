@@ -60,10 +60,10 @@ export default function Benchmarking() {
     setError(null);
     setResults(null);
     try {
-      const [resA, resB] = await Promise.all([
-        runSimulation(SCENARIOS[scenarioA].params),
-        runSimulation(SCENARIOS[scenarioB].params),
-      ]);
+      // Run sequentially to avoid doubling backend resource usage
+      // (each simulation spawns multiprocessing workers + Anvil forks)
+      const resA = await runSimulation(SCENARIOS[scenarioA].params);
+      const resB = await runSimulation(SCENARIOS[scenarioB].params);
       setResults({ a: resA, b: resB });
     } catch (e) {
       setError(e.message || "Simulation failed");

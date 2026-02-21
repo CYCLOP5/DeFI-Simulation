@@ -11,7 +11,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 import uvicorn
 
 import simulation_engine
@@ -97,6 +97,17 @@ class SimulationRequest(BaseModel):
         gt=0,
         description="initial amm pool liquidity",
     )
+    max_rows: int | None = Field(
+        default=None,
+        description="max swap events to process (null = entire dataset, min 10000 when set)",
+    )
+
+    @field_validator("max_rows")
+    @classmethod
+    def _max_rows_min(cls, v: int | None) -> int | None:
+        if v is not None and v < 10_000:
+            raise ValueError("max_rows must be at least 10,000 when set")
+        return v
 
 
 class SlippageCurve(BaseModel):
@@ -308,25 +319,61 @@ async def explain_node_endpoint(node_id: str, top_k: int = 5):
     return result
 
 
+# ── concurrency guard: only one simulation at a time ─────────────────
+_simulation_lock: asyncio.Lock | None = None
+# base timeout for sampled runs; scales up when using the full dataset
+_BASE_TIMEOUT = 240  # seconds
+_FULL_DATASET_TIMEOUT = 900  # 15 min — 23.5 M rows take a while
+
+
+def _get_simulation_lock() -> asyncio.Lock:
+    """lazily create the lock inside the running event loop."""
+    global _simulation_lock
+    if _simulation_lock is None:
+        _simulation_lock = asyncio.Lock()
+    return _simulation_lock
+
+
 @app.post("/simulate", response_model=SimulationResponse)
 async def simulate(req: SimulationRequest):
     """run the dual-layered simulation engine and optionally the llm attacker."""
+    lock = _get_simulation_lock()
+    if lock.locked():
+        raise HTTPException(
+            status_code=429,
+            detail="A simulation is already running. Please wait for it to finish.",
+        )
+
     oracle_latency_sec = req.synthetic_oracle_lag_ms / 1000.0
+    # scale the timeout: full dataset gets more time
+    timeout = _FULL_DATASET_TIMEOUT if req.max_rows is None else _BASE_TIMEOUT
 
     loop = asyncio.get_running_loop()
 
-    try:
-        metrics = await loop.run_in_executor(
-            None,
-            lambda: simulation_engine.run_simulation(
-                attack_volume=req.flash_loan_volume,
-                oracle_latency=oracle_latency_sec,
-                num_workers=req.num_workers,
-            ),
-        )
-    except Exception as exc:
-        LOG.error("simulation failed: %s", exc)
-        raise HTTPException(status_code=500, detail=f"simulation error: {exc}")
+    async with lock:
+        try:
+            metrics = await asyncio.wait_for(
+                loop.run_in_executor(
+                    None,
+                    lambda: simulation_engine.run_simulation(
+                        attack_volume=req.flash_loan_volume,
+                        oracle_latency=oracle_latency_sec,
+                        num_workers=req.num_workers,
+                        max_rows=req.max_rows,
+                    ),
+                ),
+                timeout=timeout,
+            )
+        except asyncio.TimeoutError:
+            LOG.error("simulation timed out after %ds", timeout)
+            raise HTTPException(
+                status_code=504,
+                detail=f"Simulation timed out after {timeout}s. "
+                       "Try reducing the dataset size or flash loan volume.",
+            )
+        except Exception as exc:
+            LOG.error("simulation failed: %s", exc)
+            raise HTTPException(status_code=500, detail=f"simulation error: {exc}")
 
     # cache fraud & credit summaries for standalone endpoints
     global _last_fraud_summary, _last_credit_summary

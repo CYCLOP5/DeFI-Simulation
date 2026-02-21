@@ -162,6 +162,7 @@ export default function Simulation() {
   const [llmRounds, setLlmRounds] = useState(5);
   const [poolPrice, setPoolPrice] = useState(2000);
   const [poolLiquidity, setPoolLiquidity] = useState(1e12);
+  const [maxRows, setMaxRows] = useState(0); // 0 = "All Data"
   const [selectedScenario, setSelectedScenario] = useState("");
 
   /* -- Apply Scenario Preset -- */
@@ -224,6 +225,7 @@ export default function Simulation() {
         llmRounds,
         poolPrice,
         poolLiquidity,
+        maxRows: maxRows || null, // 0 → null → use entire dataset
       });
       setPrevResults(results);
       setResults(res);
@@ -232,7 +234,7 @@ export default function Simulation() {
     } finally {
       setSimulating(false);
     }
-  }, [flashLoanVolume, oracleLagMs, enableLlmAttacker, llmRounds, poolPrice, poolLiquidity, results]);
+  }, [flashLoanVolume, oracleLagMs, enableLlmAttacker, llmRounds, poolPrice, poolLiquidity, maxRows, results]);
 
   // -- Derived chart data: Slippage Curve --
   const slippageCurveData = useMemo(() => {
@@ -386,6 +388,12 @@ export default function Simulation() {
     // Zoom into trigger
     if (graphRef.current) graphRef.current.focusNode(trigger, 180);
 
+    // Batch multiple BFS steps per tick to reduce the total number of
+    // React state updates (and thus 3D re-renders) which was causing
+    // the browser tab to crash on large topologies.
+    const STEPS_PER_TICK = 3;
+    const TICK_INTERVAL = 1800; // ms — slightly longer to compensate for batching
+
     contagionTimerRef.current = setInterval(() => {
       if (stepIdx >= steps.length) {
         clearInterval(contagionTimerRef.current);
@@ -394,22 +402,30 @@ export default function Simulation() {
         return;
       }
 
-      const step = steps[stepIdx];
-      for (const nid of step.nodes) revealedNodes.add(nid);
-      for (const lk of step.links) revealedLinks.add(lk);
+      // Consume up to STEPS_PER_TICK steps before triggering a single re-render
+      const batchEnd = Math.min(stepIdx + STEPS_PER_TICK, steps.length);
+      let lastAffected = null;
+      for (let i = stepIdx; i < batchEnd; i++) {
+        const step = steps[i];
+        for (const nid of step.nodes) revealedNodes.add(nid);
+        for (const lk of step.links) revealedLinks.add(lk);
+        const a = step.nodes.filter((n) => affected.has(n));
+        if (a.length > 0) lastAffected = a[0];
+      }
+
+      // Single state update for the whole batch
       setContagionSet(new Set(revealedNodes));
       setContagionLinks(new Set(revealedLinks));
 
-      // Camera follows cascade for early affected-node steps
-      const affectedInStep = step.nodes.filter((n) => affected.has(n));
-      if (graphRef.current && affectedInStep.length > 0 && stepIdx < 15) {
-        graphRef.current.focusNode(affectedInStep[0], 180 + stepIdx * 25);
-      } else if (graphRef.current && stepIdx === 15) {
+      // Camera follows cascade for early steps
+      if (graphRef.current && lastAffected && stepIdx < 15) {
+        graphRef.current.focusNode(lastAffected, 180 + stepIdx * 25);
+      } else if (graphRef.current && stepIdx >= 15 && stepIdx < 15 + STEPS_PER_TICK) {
         graphRef.current.zoomToFit(1500);
       }
 
-      stepIdx++;
-    }, 1400);
+      stepIdx = batchEnd;
+    }, TICK_INTERVAL);
   }, [topology, results]);
 
   // Auto-start contagion when simulation results arrive
@@ -564,6 +580,22 @@ export default function Simulation() {
               step={1e9}
               formatValue={fmtVol}
               description="Total liquidity depth of the AMM pool"
+            />
+          </div>
+
+          <div className="border-t border-border pt-3 space-y-3">
+            <span className="text-[10px] text-text-muted uppercase tracking-wider font-[family-name:var(--font-mono)]">
+              Dataset
+            </span>
+            <Slider
+              label="Swap Events"
+              value={maxRows}
+              onChange={(v) => setMaxRows(Math.round(v))}
+              min={0}
+              max={5_000_000}
+              step={50_000}
+              formatValue={(v) => v === 0 ? "All (~23.5M)" : `${(v / 1e6).toFixed(1)}M`}
+              description="How many historical swap events to replay (0 = entire dataset — slower but more accurate)"
             />
           </div>
 

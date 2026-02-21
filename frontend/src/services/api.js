@@ -5,16 +5,36 @@
 
 const BASE = "/api";
 
-async function request(url, options = {}) {
-  const res = await fetch(`${BASE}${url}`, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(err.detail || "API error");
+/** Default timeout for API requests (16 minutes — full-dataset simulations are heavy). */
+const DEFAULT_TIMEOUT_MS = 16 * 60 * 1000;
+
+async function request(url, options = {}, timeoutMs = DEFAULT_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = timeoutMs > 0
+    ? setTimeout(() => controller.abort(), timeoutMs)
+    : null;
+
+  try {
+    const res = await fetch(`${BASE}${url}`, {
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      ...options,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || "API error");
+    }
+    return res.json();
+  } catch (e) {
+    if (e.name === "AbortError") {
+      throw new Error(
+        "Request timed out — the simulation took too long. Try reducing parameters."
+      );
+    }
+    throw e;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-  return res.json();
 }
 
 const _cache = {
@@ -39,17 +59,22 @@ export async function fetchTopology(forceRefresh = false) {
 /* -- DeFi Simulation (Flash Loan / AMM / Agentic Attack) ------------ */
 
 export function runSimulation(params = {}) {
+  const body = {
+    flash_loan_volume:       params.flashLoanVolume       ?? 1_000_000,
+    synthetic_oracle_lag_ms: params.oracleLagMs           ?? 500,
+    num_workers:             params.numWorkers            ?? 4,
+    enable_llm_attacker:     params.enableLlmAttacker     ?? false,
+    llm_rounds:              params.llmRounds             ?? 5,
+    pool_price:              params.poolPrice             ?? 2000,
+    pool_liquidity:          params.poolLiquidity         ?? 1e12,
+  };
+  // Only include max_rows when explicitly set (null = use entire dataset)
+  if (params.maxRows != null) {
+    body.max_rows = params.maxRows;
+  }
   return request("/simulate", {
     method: "POST",
-    body: JSON.stringify({
-      flash_loan_volume:       params.flashLoanVolume       ?? 1_000_000,
-      synthetic_oracle_lag_ms: params.oracleLagMs           ?? 500,
-      num_workers:             params.numWorkers            ?? 4,
-      enable_llm_attacker:     params.enableLlmAttacker     ?? false,
-      llm_rounds:              params.llmRounds             ?? 5,
-      pool_price:              params.poolPrice             ?? 2000,
-      pool_liquidity:          params.poolLiquidity         ?? 1e12,
-    }),
+    body: JSON.stringify(body),
   });
 }
 
