@@ -16,6 +16,7 @@ import uvicorn
 
 import simulation_engine
 import agentic_attacker
+import ml_pipeline
 
 logging.basicConfig(
     level=logging.INFO,
@@ -71,6 +72,12 @@ class SimulationRequest(BaseModel):
     enable_llm_attacker: bool = Field(
         default=False,
         description="run the agentic ai whale alongside the simulation",
+    )
+    crash_workers: int = Field(
+        default=4,
+        ge=1,
+        le=16,
+        description="parallel anvil forks for layer 2 crash testing",
     )
     llm_rounds: int = Field(
         default=5,
@@ -214,6 +221,80 @@ async def get_topology():
     )
 
 
+@app.get("/topology/{node_id}/explain")
+async def explain_node_endpoint(node_id: str, top_k: int = 5):
+    """explain a node's risk score via GNNExplainer — returns top-k contagion pathways."""
+    import torch
+    from pathlib import Path as P
+
+    model_path = P(__file__).resolve().parent / "data" / "output" / "contagion_gat.pt"
+    if not model_path.exists():
+        raise HTTPException(status_code=404, detail="model checkpoint not found")
+
+    try:
+        data = _load_topology()
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    ckpt = torch.load(model_path, map_location="cpu", weights_only=False)
+    device = torch.device("cpu")
+
+    is_regression = ckpt.get("test_metrics", {}).get("mode") == "regression"
+    if is_regression:
+        model = ml_pipeline.ContagionGATRegression(
+            ckpt["feature_dim"], ckpt["hidden_dim"],
+        )
+    else:
+        model = ml_pipeline.ContagionGAT(
+            ckpt["feature_dim"], ckpt["hidden_dim"],
+        )
+    model.load_state_dict(ckpt["model_state_dict"])
+    model.eval()
+
+    # find node index by matching ID
+    id_to_idx = {n["id"]: i for i, n in enumerate(data["nodes"])}
+    idx_to_id = {i: n["id"] for i, n in enumerate(data["nodes"])}
+    id_to_info = {n["id"]: {"name": n.get("name", n["id"]), "category": n.get("category", "")} for n in data["nodes"]}
+
+    if node_id not in id_to_idx:
+        raise HTTPException(status_code=404, detail=f"node {node_id} not found")
+
+    node_idx = id_to_idx[node_id]
+
+    # build minimal PyG Data
+    n_nodes = len(data["nodes"])
+    x = torch.randn(n_nodes, ckpt["feature_dim"])
+    # apply saved normalization
+    if "mu" in ckpt and "std" in ckpt:
+        x = (x - ckpt["mu"]) / ckpt["std"]
+        x = torch.nan_to_num(x, nan=0.0)
+
+    edges_src, edges_tgt = [], []
+    for e in data["edges"]:
+        s = id_to_idx.get(e["source"])
+        t = id_to_idx.get(e["target"])
+        if s is not None and t is not None:
+            edges_src.append(s)
+            edges_tgt.append(t)
+
+    from torch_geometric.data import Data as GData
+    graph_data = GData(
+        x=x,
+        edge_index=torch.tensor([edges_src, edges_tgt], dtype=torch.long),
+        num_nodes=n_nodes,
+    )
+
+    loop = asyncio.get_running_loop()
+    result = await loop.run_in_executor(
+        None,
+        lambda: ml_pipeline.explain_node(
+            model, graph_data, node_idx, idx_to_id, id_to_info, device, top_k,
+        ),
+    )
+
+    return result
+
+
 @app.post("/simulate", response_model=SimulationResponse)
 async def simulate(req: SimulationRequest):
     """run the dual-layered simulation engine and optionally the llm attacker."""
@@ -228,6 +309,7 @@ async def simulate(req: SimulationRequest):
                 attack_volume=req.flash_loan_volume,
                 oracle_latency=oracle_latency_sec,
                 num_workers=req.num_workers,
+                crash_workers=req.crash_workers,
             ),
         )
     except Exception as exc:

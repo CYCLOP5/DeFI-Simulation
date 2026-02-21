@@ -15,3 +15,6 @@ dependencies:
   - maturin
   - imbalanced-learn
   - networkx
+  - pytest
+  - pytest-cov
+  - pytest-asyncio

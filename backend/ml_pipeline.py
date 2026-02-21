@@ -534,6 +534,176 @@ class ContagionGAT(nn.Module):
         return h3
 
 
+class ContagionGATRegression(nn.Module):
+    """regression variant: predicts continuous tvl drop percentage (0-1)
+    instead of binary crash/no-crash classification.
+
+    architecture is identical to ContagionGAT but with out_dim=1 and
+    sigmoid activation for bounded [0, 1] output.
+    """
+
+    def __init__(
+        self,
+        in_dim: int,
+        hidden_dim: int,
+        heads: int = GAT_HEADS,
+        dropout: float = 0.4,
+    ):
+        super().__init__()
+        per_head = hidden_dim // heads
+
+        self.conv1 = GATConv(in_dim, per_head, heads=heads, dropout=dropout, concat=True)
+        self.bn1 = nn.BatchNorm1d(hidden_dim)
+        self.conv2 = GATConv(hidden_dim, per_head, heads=heads, dropout=dropout, concat=True)
+        self.bn2 = nn.BatchNorm1d(hidden_dim)
+        self.conv3 = GATConv(hidden_dim, per_head, heads=heads, dropout=dropout, concat=True)
+        self.bn3 = nn.BatchNorm1d(hidden_dim)
+        self.dropout = dropout
+
+        self.head = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim // 2),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim // 2, hidden_dim // 4),
+            nn.ReLU(),
+            nn.Dropout(dropout * 0.5),
+            nn.Linear(hidden_dim // 4, 1),
+        )
+
+    def forward(self, data: Data) -> torch.Tensor:
+        x, edge_index = data.x, data.edge_index
+        h = F.elu(self.bn1(self.conv1(x, edge_index)))
+        h = F.dropout(h, p=self.dropout, training=self.training)
+        h2 = F.elu(self.bn2(self.conv2(h, edge_index)) + h)
+        h2 = F.dropout(h2, p=self.dropout, training=self.training)
+        h3 = F.elu(self.bn3(self.conv3(h2, edge_index)) + h2)
+        h3 = F.dropout(h3, p=self.dropout, training=self.training)
+        return torch.sigmoid(self.head(h3)).squeeze(-1)
+
+
+# ── regression training ──────────────────────────────────────────────
+
+def train_temporal_model_regression(
+    snapshots: list[tuple[str, Data, dict, dict]],
+    device: torch.device,
+) -> tuple[ContagionGATRegression, torch.Tensor, torch.Tensor, dict]:
+    """train regression model to predict continuous tvl drop severity.
+
+    uses huber loss instead of focal loss.  labels are the absolute
+    pct_change values clipped to [0, 1] (representing severity).
+    """
+    n_snaps = len(snapshots)
+    n_train = int(n_snaps * TRAIN_RATIO)
+    n_val = int(n_snaps * VAL_RATIO)
+
+    train_snaps = list(snapshots[:n_train])
+    val_snaps = list(snapshots[n_train:n_train + n_val])
+    test_snaps = list(snapshots[n_train + n_val:])
+
+    mu, std = _compute_normalization(snapshots, n_train)
+
+    for i in range(len(snapshots)):
+        snapshots[i][1].x = (snapshots[i][1].x - mu) / std
+        snapshots[i][1].x = torch.nan_to_num(snapshots[i][1].x, nan=0.0, posinf=5.0, neginf=-5.0)
+        if snapshots[i][1].edge_attr is not None:
+            snapshots[i][1].edge_attr = torch.nan_to_num(snapshots[i][1].edge_attr, nan=0.0)
+
+    model = ContagionGATRegression(FEATURE_DIM, HIDDEN_DIM).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingWarmRestarts(optimizer, T_0=50, T_mult=2)
+    criterion = nn.HuberLoss(delta=0.1)
+
+    log.info("[regression] training with huber loss (delta=0.1)")
+
+    best_val_mse = float("inf")
+    best_state = None
+    no_improve = 0
+
+    for epoch in range(1, EPOCHS + 1):
+        model.train()
+        epoch_loss = 0.0
+        epoch_nodes = 0
+
+        np.random.shuffle(train_snaps)
+
+        for _, data, _, _ in train_snaps:
+            data_dev = data.to(device)
+            optimizer.zero_grad()
+            # regression target: absolute pct_change clipped to [0, 1]
+            target = data_dev.y.float().clamp(0.0, 1.0)
+            pred = model(data_dev)
+            loss = criterion(pred, target)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            optimizer.step()
+            epoch_loss += loss.item() * data.num_nodes
+            epoch_nodes += data.num_nodes
+
+        scheduler.step()
+        avg_loss = epoch_loss / max(epoch_nodes, 1)
+
+        model.eval()
+        val_mse = 0.0
+        val_nodes = 0
+        with torch.no_grad():
+            for _, data, _, _ in val_snaps:
+                data_dev = data.to(device)
+                target = data_dev.y.float().clamp(0.0, 1.0)
+                pred = model(data_dev)
+                val_mse += ((pred - target) ** 2).sum().item()
+                val_nodes += data.num_nodes
+
+        avg_val_mse = val_mse / max(val_nodes, 1)
+
+        if avg_val_mse < best_val_mse:
+            best_val_mse = avg_val_mse
+            best_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
+            no_improve = 0
+        else:
+            no_improve += 1
+
+        if epoch % 25 == 0 or epoch == 1:
+            log.info("[regression] epoch %3d | train_loss=%.6f | val_mse=%.6f | lr=%.6f",
+                     epoch, avg_loss, avg_val_mse, optimizer.param_groups[0]["lr"])
+
+        if no_improve >= PATIENCE:
+            log.info("[regression] early stopping at epoch %d (best val mse: %.6f)",
+                     epoch, best_val_mse)
+            break
+
+    if best_state is not None:
+        model.load_state_dict(best_state)
+        model = model.to(device)
+
+    # test evaluation
+    model.eval()
+    test_preds, test_labels = [], []
+    with torch.no_grad():
+        for _, data, _, _ in test_snaps:
+            data_dev = data.to(device)
+            pred = model(data_dev).cpu().numpy()
+            target = data.y.float().clamp(0.0, 1.0).numpy()
+            test_preds.append(pred)
+            test_labels.append(target)
+
+    test_preds_arr = np.concatenate(test_preds)
+    test_labels_arr = np.concatenate(test_labels)
+    test_mse = float(((test_preds_arr - test_labels_arr) ** 2).mean())
+    test_mae = float(np.abs(test_preds_arr - test_labels_arr).mean())
+
+    log.info("[regression] test MSE=%.6f  MAE=%.6f", test_mse, test_mae)
+
+    test_metrics = {
+        "test_mse": round(test_mse, 6),
+        "test_mae": round(test_mae, 6),
+        "best_val_mse": round(best_val_mse, 6),
+        "mode": "regression",
+        "epochs_trained": epoch,
+    }
+
+    return model, mu, std, test_metrics
+
+
 # ── training ──────────────────────────────────────────────────────────
 
 def _compute_normalization(snapshots: list, split_end: int) -> tuple[torch.Tensor, torch.Tensor]:
@@ -920,11 +1090,98 @@ def serialize_network_map(
     return network_map
 
 
+# ── gnn explainability ───────────────────────────────────────────────
+
+def explain_node(
+    model: ContagionGAT | ContagionGATRegression,
+    data: Data,
+    node_idx: int,
+    idx_to_id: dict[int, str],
+    id_to_info: dict[str, dict[str, str]],
+    device: torch.device,
+    top_k: int = 5,
+) -> dict[str, Any]:
+    """explain a single node's risk score via GNNExplainer.
+
+    returns the top-k contributing edges (contagion pathways) and
+    their importance weights, suitable for frontend visualization.
+    """
+    try:
+        from torch_geometric.explain import Explainer, GNNExplainer
+    except ImportError:
+        log.warning("torch_geometric.explain not available — install pyg >= 2.3")
+        return {"error": "GNNExplainer not available", "pathways": []}
+
+    model.eval()
+    data_dev = data.to(device)
+
+    explainer = Explainer(
+        model=model,
+        algorithm=GNNExplainer(epochs=200, lr=0.01),
+        explanation_type="model",
+        node_mask_type="attributes",
+        edge_mask_type="object",
+        model_config=dict(
+            mode="binary_classification" if isinstance(model, ContagionGAT) else "regression",
+            task_level="node",
+            return_type="raw",
+        ),
+    )
+
+    explanation = explainer(data_dev.x, data_dev.edge_index, index=node_idx)
+
+    edge_mask = explanation.edge_mask.cpu().numpy()
+    edge_index = data.edge_index.cpu().numpy()
+
+    # rank edges by importance
+    top_indices = np.argsort(edge_mask)[::-1][:top_k]
+
+    pathways = []
+    for ei in top_indices:
+        src_idx = int(edge_index[0, ei])
+        tgt_idx = int(edge_index[1, ei])
+        src_id = str(idx_to_id.get(src_idx, src_idx))
+        tgt_id = str(idx_to_id.get(tgt_idx, tgt_idx))
+        src_info = id_to_info.get(src_id, {})
+        tgt_info = id_to_info.get(tgt_id, {})
+
+        pathways.append({
+            "source": src_id,
+            "target": tgt_id,
+            "source_name": src_info.get("name", src_id),
+            "target_name": tgt_info.get("name", tgt_id),
+            "importance": round(float(edge_mask[ei]), 6),
+        })
+
+    nid = str(idx_to_id.get(node_idx, node_idx))
+    node_info = id_to_info.get(nid, {})
+
+    return {
+        "node_id": nid,
+        "node_name": node_info.get("name", nid),
+        "pathways": pathways,
+    }
+
+
+# ── severity tier helper ─────────────────────────────────────────────
+
+def severity_tier(score: float) -> str:
+    """map a continuous regression risk score to a human-readable tier."""
+    if score > 0.50:
+        return "catastrophic"
+    if score > 0.30:
+        return "critical"
+    if score > 0.10:
+        return "moderate"
+    return "minor"
+
+
 # ── full pipeline ─────────────────────────────────────────────────────
 
 def run_pipeline(
     output_path: Path | None = None,
     device_name: str | None = None,
+    mode: str = "classification",
 ) -> dict[str, Any]:
     """
     end-to-end temporal pipeline:
@@ -968,8 +1225,11 @@ def run_pipeline(
     del nodes_df, edges_df
     gc.collect()
 
-    log.info("training gat on %d temporal snapshots...", len(snapshots))
-    model, mu, std, test_metrics = train_temporal_model(snapshots, device)
+    log.info("training gat (%s mode) on %d temporal snapshots...", mode, len(snapshots))
+    if mode == "regression":
+        model, mu, std, test_metrics = train_temporal_model_regression(snapshots, device)
+    else:
+        model, mu, std, test_metrics = train_temporal_model(snapshots, device)
 
     risk_scores, snap_date, idx_to_id, id_to_idx, latest_data = score_latest_snapshot(
         model, snapshots, device,
@@ -1021,10 +1281,14 @@ def main() -> None:
     p = argparse.ArgumentParser(description="temporal st-gat defi contagion prediction v2")
     p.add_argument("--device", default=None, help="torch device (cuda/cpu)")
     p.add_argument("--output", default=None, help="output json path")
+    p.add_argument(
+        "--mode", choices=["classification", "regression"], default="classification",
+        help="model mode: classification (binary crash) or regression (continuous severity)",
+    )
     args = p.parse_args()
 
     out = Path(args.output) if args.output else None
-    run_pipeline(output_path=out, device_name=args.device)
+    run_pipeline(output_path=out, device_name=args.device, mode=args.mode)
 
 
 if __name__ == "__main__":

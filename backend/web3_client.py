@@ -254,6 +254,53 @@ def deploy_full_stack(url: str = ANVIL_URL) -> dict:
     }
 
 
+def deploy_full_stack_on_port(port: int) -> dict:
+    """deploy to an Anvil instance on a specific port."""
+    return deploy_full_stack(url=f"http://127.0.0.1:{port}")
+
+
+def spawn_anvil(port: int, timeout: float = 5.0) -> "subprocess.Popen":
+    """start an ephemeral Anvil instance on the given port.
+
+    blocks until the RPC endpoint is responsive (up to *timeout* seconds).
+    returns the Popen handle — caller is responsible for terminating it.
+    """
+    import subprocess
+    import time
+
+    proc = subprocess.Popen(
+        ["anvil", "--port", str(port), "--silent"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    # wait until anvil is responsive
+    deadline = time.monotonic() + timeout
+    url = f"http://127.0.0.1:{port}"
+    while time.monotonic() < deadline:
+        try:
+            w3 = Web3(Web3.HTTPProvider(url))
+            if w3.is_connected():
+                return proc
+        except Exception:
+            pass
+        time.sleep(0.1)
+
+    proc.terminate()
+    raise TimeoutError(f"anvil on port {port} did not start within {timeout}s")
+
+
+def kill_anvil(proc: "subprocess.Popen") -> None:
+    """terminate an Anvil subprocess and wait for cleanup."""
+    if proc is None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=5)
+    except Exception:
+        proc.kill()
+
+
 if __name__ == "__main__":
     print("deploying full stack to anvil...")
     stack = deploy_full_stack()

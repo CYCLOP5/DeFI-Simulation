@@ -49,6 +49,7 @@ const NetworkGraph3D = forwardRef(function NetworkGraph3D({
 }, ref) {
   const fgRef = useRef();
   const [mounted, setMounted] = useState(false);
+  const [explainedEdges, setExplainedEdges] = useState(new Set());
   useEffect(() => { setMounted(true); }, []);
 
   /* -- Geometry cache ------------------------------------------------ */
@@ -68,32 +69,85 @@ const NetworkGraph3D = forwardRef(function NetworkGraph3D({
     const allNodes = graphData.nodes || [];
     const allLinks = graphData.links || graphData.edges || [];
 
-    let pickedNodes;
-    let kept;
+    // ── risk-aware culling ──────────────────────────────────────────
+    // 1. Always keep super_core + core tier nodes (high/mid risk)
+    // 2. Keep periphery nodes IF connected to any kept node or risk > 0.15
+    // 3. Collapse remaining safe peripherals into a single summary node
+    const PERIPHERY_RISK_FLOOR = 0.15;
 
-    // Cap # of nodes, prioritising high-risk protocols
-    if (maxNodes < allNodes.length || allNodes.length > NODE_HARD_CAP) {
-      const cap = Math.min(maxNodes, NODE_HARD_CAP);
-      const sorted = [...allNodes].sort((a, b) => (b.gnn_risk_score ?? b.risk_score ?? 0) - (a.gnn_risk_score ?? a.risk_score ?? 0));
-      pickedNodes = sorted.slice(0, cap);
-      kept = new Set(pickedNodes.map((n) => n.id));
-    } else {
-      pickedNodes = allNodes;
-      kept = null;
+    const riskOf = (n) => n.gnn_risk_score ?? n.risk_score ?? 0;
+
+    // Build adjacency lookup from links (needed before filtering)
+    const neighborIds = new Map();
+    for (const l of allLinks) {
+      const s = l.source?.id ?? l.source;
+      const t = l.target?.id ?? l.target;
+      if (!neighborIds.has(s)) neighborIds.set(s, new Set());
+      if (!neighborIds.has(t)) neighborIds.set(t, new Set());
+      neighborIds.get(s).add(t);
+      neighborIds.get(t).add(s);
     }
 
-    const filteredLinks = kept
-      ? allLinks.filter(
-        (l) => kept.has(l.source?.id ?? l.source) && kept.has(l.target?.id ?? l.target)
-      )
-      : allLinks;
+    // Phase 1: unconditionally keep important nodes
+    const important = new Set();
+    for (const n of allNodes) {
+      const tier = n.tier || "";
+      if (tier === "super_core" || tier === "core" || riskOf(n) >= PERIPHERY_RISK_FLOOR) {
+        important.add(n.id);
+      }
+    }
+
+    // Phase 2: keep periphery nodes connected to any important node
+    const kept = new Set(important);
+    for (const n of allNodes) {
+      if (kept.has(n.id)) continue;
+      const nbs = neighborIds.get(n.id);
+      if (nbs) {
+        for (const nb of nbs) {
+          if (important.has(nb)) { kept.add(n.id); break; }
+        }
+      }
+    }
+
+    // Phase 3: if still too many, hard-cap by risk score
+    let pickedNodes;
+    if (kept.size > NODE_HARD_CAP) {
+      const sorted = [...allNodes]
+        .filter((n) => kept.has(n.id))
+        .sort((a, b) => riskOf(b) - riskOf(a));
+      pickedNodes = sorted.slice(0, NODE_HARD_CAP);
+      kept.clear();
+      for (const n of pickedNodes) kept.add(n.id);
+    } else {
+      pickedNodes = allNodes.filter((n) => kept.has(n.id));
+    }
+
+    // Phase 4: collapse culled peripherals into a single summary node
+    const culledCount = allNodes.length - pickedNodes.length;
+    if (culledCount > 0) {
+      pickedNodes.push({
+        id: "__safe_cluster__",
+        name: `${culledCount} safe protocols (collapsed)`,
+        category: "Safe Cluster",
+        tier: "periphery",
+        gnn_risk_score: 0.02,
+        risk_score: 0.02,
+      });
+      kept.add("__safe_cluster__");
+    }
+
+    const filteredLinks = allLinks.filter(
+      (l) => kept.has(l.source?.id ?? l.source) && kept.has(l.target?.id ?? l.target)
+    );
 
     // Enrich with colour + size based on GNN risk
     const nodes = pickedNodes.map((n) => {
-      const risk = n.gnn_risk_score ?? n.risk_score ?? 0;
+      const risk = riskOf(n);
       const color = riskColor(risk);
       // Size: higher risk = bigger node for emphasis, base minimum 0.8
-      const val = Math.max(0.8, risk * 3 + 0.6);
+      const val = n.id === "__safe_cluster__"
+        ? Math.max(1.5, Math.log2(culledCount + 1))
+        : Math.max(0.8, risk * 3 + 0.6);
       return { ...n, color, val, _baseVal: val, _opacity: 0.9, _emissiveIntensity: 0.25 };
     });
 
@@ -125,14 +179,14 @@ const NetworkGraph3D = forwardRef(function NetworkGraph3D({
       try {
         if (typeof fg.cooldownTime === 'function') fg.cooldownTime(0);
         if (typeof fg.d3AlphaTarget === 'function') {
-          try { fg.d3AlphaTarget(0); } catch (_) {}
+          try { fg.d3AlphaTarget(0); } catch (_) { }
         }
         setTimeout(() => {
           if (fgRef.current && typeof fgRef.current.cooldownTime === 'function') {
             fgRef.current.cooldownTime(10000);
           }
         }, 100);
-      } catch (_) {}
+      } catch (_) { }
     },
     pauseRendering() { fgRef.current?.pauseAnimation(); },
     resumeRendering() { fgRef.current?.resumeAnimation(); },
@@ -218,16 +272,30 @@ const NetworkGraph3D = forwardRef(function NetworkGraph3D({
 
   /* -- Link callbacks ------------------------------------------------ */
   const linkColor = useCallback((link) => {
-    const cp = link.contagion_potential ?? 0;
-    if (cp > 0.7) return "rgba(255,42,109,0.5)";
-    if (cp > 0.4) return "rgba(255,140,0,0.35)";
     const src = link.source?.id ?? link.source;
     const tgt = link.target?.id ?? link.target;
     const key = `${src}-${tgt}`;
-    return particleFilter.has(key) ? "rgba(50,224,196,0.25)" : "rgba(50,224,196,0.08)";
-  }, [particleFilter]);
+    const revKey = `${tgt}-${src}`;
 
-  const linkWidth = useCallback(() => 0.4, []);
+    // GNNExplainer highlight: explained edges glow red
+    if (explainedEdges.has(key) || explainedEdges.has(revKey)) {
+      return "rgba(255,42,109,0.85)";
+    }
+
+    const cp = link.contagion_potential ?? 0;
+    if (cp > 0.7) return "rgba(255,42,109,0.5)";
+    if (cp > 0.4) return "rgba(255,140,0,0.35)";
+    return particleFilter.has(key) ? "rgba(50,224,196,0.25)" : "rgba(50,224,196,0.08)";
+  }, [particleFilter, explainedEdges]);
+
+  const linkWidth = useCallback((link) => {
+    const src = link.source?.id ?? link.source;
+    const tgt = link.target?.id ?? link.target;
+    const key = `${src}-${tgt}`;
+    const revKey = `${tgt}-${src}`;
+    if (explainedEdges.has(key) || explainedEdges.has(revKey)) return 1.8;
+    return 0.4;
+  }, [explainedEdges]);
 
   const linkParticles = useCallback((link) => {
     const src = link.source?.id ?? link.source;
@@ -277,8 +345,28 @@ const NetworkGraph3D = forwardRef(function NetworkGraph3D({
       linkDirectionalParticleWidth={linkParticleWidth}
       linkDirectionalParticleSpeed={linkParticleSpeed}
       linkDirectionalParticleColor={linkParticleColor}
-      onNodeClick={onNodeClick}
-      onBackgroundClick={onBackgroundClick}
+      onNodeClick={(node, event) => {
+        // fetch GNNExplainer data for clicked node
+        const nodeId = node.id;
+        if (nodeId && nodeId !== "__safe_cluster__") {
+          fetch(`/api/topology/${encodeURIComponent(nodeId)}/explain?top_k=5`)
+            .then(r => r.ok ? r.json() : null)
+            .then(data => {
+              if (data?.pathways) {
+                const edgeKeys = new Set(
+                  data.pathways.map(p => `${p.source}-${p.target}`)
+                );
+                setExplainedEdges(edgeKeys);
+              }
+            })
+            .catch(() => { });
+        }
+        if (onNodeClick) onNodeClick(node, event);
+      }}
+      onBackgroundClick={(event) => {
+        setExplainedEdges(new Set());
+        if (onBackgroundClick) onBackgroundClick(event);
+      }}
       enableNodeDrag={false}
       warmupTicks={200}
       cooldownTime={10000}

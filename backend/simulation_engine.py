@@ -206,135 +206,176 @@ def _run_wind_tunnel_chunk(
     return results
 
 
-# ── layer 2:  crash test (main process, on-chain) ─────────────────────
+# ── layer 2:  crash test (parallel ephemeral anvil forks) ─────────────
+
+_ANVIL_BASE_PORT = 18545   # ephemeral anvils start from this port
+
+
+def _run_crash_batch(
+    breaches_batch: list[dict[str, Any]],
+    batch_idx: int,
+    port: int,
+    oracle_latency: float,
+) -> list[dict[str, Any]]:
+    """process a batch of breaches against an ephemeral Anvil on *port*.
+
+    lifecycle: spawn anvil → deploy stack → process breaches → kill anvil.
+    each batch is fully isolated — no shared Web3 provider state.
+    """
+    proc = None
+    try:
+        proc = web3_client.spawn_anvil(port)
+        stack = web3_client.deploy_full_stack_on_port(port)
+        w3 = stack["w3"]
+        pool_contract = stack["pool"]
+        registry = stack["registry"]
+        admin_key = stack["admin_key"]
+
+        victim_key = web3_client.ANVIL_ACCOUNTS[1]
+        liquidator_key = web3_client.ANVIL_ACCOUNTS[2]
+        victim_addr = w3.eth.account.from_key(victim_key).address
+        liquidator_addr = w3.eth.account.from_key(liquidator_key).address
+
+        deposit_amt = w3.to_wei(10, "ether")
+        collateral_amt = w3.to_wei(5, "ether")
+        borrow_amt = w3.to_wei(3, "ether")
+
+        web3_client.deposit(w3, pool_contract, victim_key, deposit_amt)
+        web3_client.post_collateral(w3, pool_contract, victim_key, collateral_amt)
+        web3_client.borrow(w3, pool_contract, victim_key, borrow_amt)
+
+        web3_client.assign_kyc_role(
+            w3, registry, admin_key,
+            liquidator_addr, "LIQUIDATOR", f"sim-liquidator-{batch_idx}",
+        )
+
+        results: list[dict[str, Any]] = []
+
+        for idx, breach in enumerate(breaches_batch):
+            crash_factor = max(0.01, 1.0 - breach["slippage_pct"] / 100.0)
+            new_oracle_price = int(2000 * crash_factor * 1e18)
+
+            t0 = time.perf_counter()
+
+            web3_client.update_oracle_price(
+                w3, pool_contract, admin_key, new_oracle_price,
+            )
+
+            if oracle_latency > 0:
+                time.sleep(oracle_latency)
+
+            try:
+                health = web3_client.get_health_factor(
+                    w3, pool_contract, victim_addr,
+                )
+            except Exception:
+                health = 0
+
+            tx_hash = ""
+            gas_used = 0
+            liquidated = False
+
+            if health < 10**18:
+                try:
+                    receipt = web3_client.liquidate(
+                        w3, pool_contract, liquidator_key, victim_addr,
+                    )
+                    tx_hash = receipt["transactionHash"].hex()
+                    gas_used = receipt["gasUsed"]
+                    liquidated = True
+                except Exception as exc:
+                    LOG.warning("layer 2 [batch %d]: liquidation tx failed — %s",
+                                batch_idx, exc)
+
+            time_to_drain = time.perf_counter() - t0
+
+            results.append({
+                "breach_idx":       idx,
+                "timestamp":        breach.get("timestamp", ""),
+                "slippage_pct":     breach["slippage_pct"],
+                "oracle_price":     new_oracle_price,
+                "health_factor":    health,
+                "liquidated":       liquidated,
+                "tx_hash":          tx_hash,
+                "gas_used":         gas_used,
+                "time_to_drain":    time_to_drain,
+            })
+
+            if liquidated:
+                try:
+                    web3_client.deposit(w3, pool_contract, victim_key, deposit_amt)
+                    web3_client.post_collateral(w3, pool_contract, victim_key, collateral_amt)
+                    web3_client.borrow(w3, pool_contract, victim_key, borrow_amt)
+                    web3_client.update_oracle_price(
+                        w3, pool_contract, admin_key, 2000 * 10**18,
+                    )
+                except Exception as exc:
+                    LOG.warning("layer 2 [batch %d]: failed to reset victim — %s",
+                                batch_idx, exc)
+                    break
+
+        return results
+
+    finally:
+        web3_client.kill_anvil(proc)
+
 
 def run_crash_test(
     breaches: list[dict[str, Any]],
     oracle_latency: float,
+    max_workers: int = 4,
 ) -> list[dict[str, Any]]:
     """fire real web3 transactions for every slippage breach.
 
-    deploys the full contract stack once, sets up a victim position,
-    then manipulates the oracle and triggers liquidation for each
-    breach event detected in layer 1.  runs single-process because
-    web3 provider state is not fork-safe.
+    spawns parallel ephemeral Anvil instances — one per batch — so each
+    worker has its own isolated blockchain state.  eliminates the old
+    single-process bottleneck entirely.
     """
     if not breaches:
         LOG.info("layer 2: no breaches to process")
         return []
 
-    LOG.info("layer 2: deploying contract stack to anvil …")
-    stack = web3_client.deploy_full_stack(ANVIL_URL)
-    w3 = stack["w3"]
-    pool_contract = stack["pool"]
-    registry = stack["registry"]
-    admin_key = stack["admin_key"]
+    from concurrent.futures import ThreadPoolExecutor, as_completed
 
-    # accounts: [0]=admin, [1]=victim/borrower, [2]=liquidator
-    victim_key = web3_client.ANVIL_ACCOUNTS[1]
-    liquidator_key = web3_client.ANVIL_ACCOUNTS[2]
-    victim_addr = w3.eth.account.from_key(victim_key).address
-    liquidator_addr = w3.eth.account.from_key(liquidator_key).address
+    n_batches = min(max_workers, len(breaches))
+    batch_size = math.ceil(len(breaches) / n_batches)
+    batches = [
+        breaches[i : i + batch_size]
+        for i in range(0, len(breaches), batch_size)
+    ]
 
-    # ── bootstrap victim position ─────────────────────────────────────
-    deposit_amt = w3.to_wei(10, "ether")
-    collateral_amt = w3.to_wei(5, "ether")
-    borrow_amt = w3.to_wei(3, "ether")
+    LOG.info("layer 2: launching %d parallel Anvil forks for %d breaches …",
+             len(batches), len(breaches))
 
-    web3_client.deposit(w3, pool_contract, victim_key, deposit_amt)
-    web3_client.post_collateral(w3, pool_contract, victim_key, collateral_amt)
-    web3_client.borrow(w3, pool_contract, victim_key, borrow_amt)
-    LOG.info("layer 2: victim position established — collateral=%s  debt=%s",
-             collateral_amt, borrow_amt)
+    all_results: list[dict[str, Any]] = []
 
-    # ── grant LIQUIDATOR role ─────────────────────────────────────────
-    web3_client.assign_kyc_role(
-        w3, registry, admin_key,
-        liquidator_addr, "LIQUIDATOR", "sim-liquidator",
-    )
+    with ThreadPoolExecutor(max_workers=n_batches) as executor:
+        futures = {
+            executor.submit(
+                _run_crash_batch,
+                batch,
+                batch_idx,
+                _ANVIL_BASE_PORT + batch_idx,
+                oracle_latency,
+            ): batch_idx
+            for batch_idx, batch in enumerate(batches)
+        }
 
-    on_chain_results: list[dict[str, Any]] = []
-
-    for idx, breach in enumerate(breaches):
-        # derive a crashed oracle price from the breach's slippage
-        crash_factor = max(0.01, 1.0 - breach["slippage_pct"] / 100.0)
-        new_oracle_price = int(2000 * crash_factor * 1e18)
-
-        t0 = time.perf_counter()
-
-        # manipulate oracle → simulate latency → liquidate
-        web3_client.update_oracle_price(
-            w3, pool_contract, admin_key, new_oracle_price,
-        )
-
-        if oracle_latency > 0:
-            time.sleep(oracle_latency)
-
-        try:
-            health = web3_client.get_health_factor(
-                w3, pool_contract, victim_addr,
-            )
-        except Exception:
-            health = 0
-
-        tx_hash = ""
-        gas_used = 0
-        liquidated = False
-
-        # health factor < 1e18 means undercollateralized
-        if health < 10**18:
+        for future in as_completed(futures):
+            batch_idx = futures[future]
             try:
-                receipt = web3_client.liquidate(
-                    w3, pool_contract, liquidator_key, victim_addr,
-                )
-                tx_hash = receipt["transactionHash"].hex()
-                gas_used = receipt["gasUsed"]
-                liquidated = True
+                batch_results = future.result()
+                all_results.extend(batch_results)
+                LOG.info("layer 2: batch %d completed (%d events, %d liquidated)",
+                         batch_idx, len(batch_results),
+                         sum(1 for r in batch_results if r["liquidated"]))
             except Exception as exc:
-                LOG.warning("layer 2: liquidation tx failed — %s", exc)
-
-        time_to_drain = time.perf_counter() - t0
-
-        on_chain_results.append({
-            "breach_idx":       idx,
-            "timestamp":        breach.get("timestamp", ""),
-            "slippage_pct":     breach["slippage_pct"],
-            "oracle_price":     new_oracle_price,
-            "health_factor":    health,
-            "liquidated":       liquidated,
-            "tx_hash":          tx_hash,
-            "gas_used":         gas_used,
-            "time_to_drain":    time_to_drain,
-        })
-
-        if liquidated:
-            LOG.info(
-                "layer 2: [%d/%d] liquidated — slippage=%.2f%%  "
-                "gas=%d  ttd=%.4fs  tx=%s",
-                idx + 1, len(breaches),
-                breach["slippage_pct"],
-                gas_used,
-                time_to_drain,
-                tx_hash[:16] + "…",
-            )
-
-            # re-establish victim position for subsequent breaches
-            try:
-                web3_client.deposit(w3, pool_contract, victim_key, deposit_amt)
-                web3_client.post_collateral(w3, pool_contract, victim_key, collateral_amt)
-                web3_client.borrow(w3, pool_contract, victim_key, borrow_amt)
-                # restore oracle
-                web3_client.update_oracle_price(
-                    w3, pool_contract, admin_key, 2000 * 10**18,
-                )
-            except Exception as exc:
-                LOG.warning("layer 2: failed to reset victim — %s", exc)
-                break
+                LOG.error("layer 2: batch %d failed — %s", batch_idx, exc)
 
     LOG.info("layer 2: completed %d on-chain events (%d liquidated)",
-             len(on_chain_results),
-             sum(1 for r in on_chain_results if r["liquidated"]))
-    return on_chain_results
+             len(all_results),
+             sum(1 for r in all_results if r["liquidated"]))
+    return all_results
 
 
 # ── orchestrator ──────────────────────────────────────────────────────
@@ -343,6 +384,7 @@ def run_simulation(
     attack_volume: float = DEFAULT_ATTACK_VOLUME,
     oracle_latency: float = DEFAULT_ORACLE_LATENCY,
     num_workers: int = NUM_WORKERS,
+    crash_workers: int = 4,
     data_dir: Path = DATA_DIR,
 ) -> dict[str, Any]:
     """full simulation: load data → layer 1 (parallel) → layer 2 (on-chain).
@@ -412,7 +454,7 @@ def run_simulation(
 
     # ── layer 2:  crash test (on-chain liquidations) ──────────────────
     t_start_l2 = time.perf_counter()
-    on_chain = run_crash_test(breaches, oracle_latency)
+    on_chain = run_crash_test(breaches, oracle_latency, max_workers=crash_workers)
     t_layer2 = time.perf_counter() - t_start_l2
 
     ttd_values = [r["time_to_drain"] for r in on_chain if r["liquidated"]]
@@ -475,6 +517,10 @@ def main() -> None:
         "--data-dir", type=Path, default=DATA_DIR,
         help="path to uniswap/swaps parquet directory",
     )
+    parser.add_argument(
+        "--crash-workers", type=int, default=4,
+        help="parallel anvil forks for layer 2 crash testing (default: %(default)s)",
+    )
 
     args = parser.parse_args()
 
@@ -486,6 +532,7 @@ def main() -> None:
             "attack_volume":    args.attack_volume,
             "oracle_latency":   args.oracle_latency,
             "num_workers":      args.workers,
+            "crash_workers":    args.crash_workers,
             "slippage_threshold": SLIPPAGE_THRESHOLD,
             "data_dir":         str(args.data_dir),
         })
@@ -494,6 +541,7 @@ def main() -> None:
             attack_volume=args.attack_volume,
             oracle_latency=args.oracle_latency,
             num_workers=args.workers,
+            crash_workers=args.crash_workers,
             data_dir=args.data_dir,
         )
 
