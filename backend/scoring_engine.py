@@ -62,19 +62,21 @@ class CreditScoringEngine:
             p.total_borrows += event["amount"]
         elif event_type == "repay":
             p.total_repays += event["amount"]
+            p.total_borrows = max(0.0, p.total_borrows - event["amount"])
             # note: score is fully recalculated in _recalculate_score below,
             # so per-event bonuses would be overwritten — repayment reward
             # is handled via the repay_ratio check in _recalculate_score
+        elif event_type == "withdraw":
+            p.total_deposits = max(0.0, p.total_deposits - event["amount"])
         elif event_type == "liquidation":
             # the user got liquidated
             p.liquidations_suffered += 1
-            # massive penalty for being liquidated
-            p.credit_score = max(0.0, p.credit_score - 0.3)
+            # penalty is applied via liquidations_suffered in _recalculate_score
             
             # reward the liquidator
             liq = self._get_or_create(event["liquidator"])
             liq.liquidations_performed += 1
-            liq.credit_score = min(1.0, liq.credit_score + 0.02)
+            self._recalculate_score(liq)
         elif event_type == "swap":
             p.total_swap_volume += event["amount"]
 
@@ -230,11 +232,11 @@ class AnomalyDetectionEngine:
         # each entry: { amount, score, label } where label = 1 (normal) or -1 (anomaly)
         score_points: list[dict] = []
         for i, s in enumerate(raw_scores[-500:]):  # cap at 500 for payload size
-            # retrieve the corresponding event amount from _ml_buffer if available
+            # retrieve the corresponding event amount from _feature_buffer if available
             amount = 0.0
             buf_idx = len(raw_scores) - len(raw_scores[-500:]) + i
-            if buf_idx < len(self._ml_buffer):
-                amount = abs(self._ml_buffer[buf_idx])
+            if buf_idx < len(self._feature_buffer):
+                amount = abs(self._feature_buffer[buf_idx][0])  # [0] is the amount
             score_points.append({
                 "amount": amount,
                 "score": float(s),
@@ -269,7 +271,7 @@ class AnomalyDetectionEngine:
             prev = history[-2]
             # if directions are opposite, sizes are similar, and time is close
             if prev["zero_for_one"] != current_swap["zero_for_one"]:
-                size_ratio = min(prev["amount"], current_swap["amount"]) / max(prev["amount"], current_swap["amount"] + 1e-9)
+                size_ratio = min(prev["amount"], current_swap["amount"]) / max(prev["amount"], current_swap["amount"], 1e-9)
                 if size_ratio > 0.9: # within 10% size
                     time_diff = current_swap.get("timestamp_ms", 0) - prev.get("timestamp_ms", 0)
                     if time_diff < 1000: # within 1 second

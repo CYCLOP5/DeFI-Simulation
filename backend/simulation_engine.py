@@ -660,7 +660,7 @@ def _run_wind_tunnel_chunk(
 
         # ── arbitrage bot ─────────────────────────────────────────────
         # EMA of reference price to represent external market consensus
-        reference_price = reference_price * 0.99 + pool.price() * 0.01
+        reference_price = reference_price * 0.90 + pool.price() * 0.10
         
         arb_order = arb_bot.generate_arb(pool.price(), reference_price)
         if arb_order:
@@ -1717,7 +1717,10 @@ def main() -> None:
         print("│     simulation results              │")
         print("├─────────────────────┬───────────────┤")
         for key, val in metrics.items():
-            print(f"│ {key:<19s} │ {val:>13.4f} │")
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                print(f"│ {key:<19s} │ {val:>13.4f} │")
+            else:
+                print(f"│ {key:<19s} │ {'(complex)':>13s} │")
         print("└─────────────────────┴───────────────┘")
 
 
