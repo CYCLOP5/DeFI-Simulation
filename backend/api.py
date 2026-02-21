@@ -1,0 +1,280 @@
+"""fastapi layer exposing the simulation engine + topology to the react frontend."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import sys
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+import uvicorn
+
+import simulation_engine
+import agentic_attacker
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)-7s | %(message)s",
+    stream=sys.stderr,
+)
+LOG = logging.getLogger("api")
+
+_BASE = Path(__file__).resolve().parent
+NETWORK_MAP = _BASE / "data" / "output" / "network_map.json"
+
+app = FastAPI(
+    title="encs defi contagion api",
+    version="0.1.0",
+    root_path="/api",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://localhost:3000",
+        "http://127.0.0.1:5173",
+        "http://127.0.0.1:3000",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ── pydantic models ──────────────────────────────────────────────────
+
+class SimulationRequest(BaseModel):
+    """incoming simulation parameters."""
+
+    flash_loan_volume: float = Field(
+        default=1_000_000.0,
+        gt=0,
+        description="notional flash loan / attack volume",
+    )
+    synthetic_oracle_lag_ms: float = Field(
+        default=500.0,
+        ge=0,
+        description="simulated oracle update delay in milliseconds",
+    )
+    num_workers: int = Field(
+        default=4,
+        ge=1,
+        le=32,
+        description="multiprocessing workers for layer 1",
+    )
+    enable_llm_attacker: bool = Field(
+        default=False,
+        description="run the agentic ai whale alongside the simulation",
+    )
+    llm_rounds: int = Field(
+        default=5,
+        ge=1,
+        le=50,
+        description="number of agent rounds when llm attacker is enabled",
+    )
+    pool_price: float = Field(
+        default=2000.0,
+        gt=0,
+        description="initial amm pool price for llm attacker",
+    )
+    pool_liquidity: float = Field(
+        default=1e12,
+        gt=0,
+        description="initial amm pool liquidity",
+    )
+
+
+class SlippageCurve(BaseModel):
+    """single point on the slippage curve."""
+
+    volume: float
+    slippage_pct: float
+
+
+class SimulationResponse(BaseModel):
+    """full simulation result payload."""
+
+    max_slippage: float
+    mean_slippage: float
+    total_breaches: int
+    total_events: int
+    total_liquidated: int
+    time_to_drain: float
+    total_gas: int
+    layer1_seconds: float
+    layer2_seconds: float
+    slippage_curve: list[SlippageCurve]
+    liquidation_triggered: bool
+    llm_attacker_results: list[dict[str, Any]] | None = None
+
+
+class TopologyNode(BaseModel):
+    """network graph node."""
+
+    id: str
+    name: str
+    category: str
+    tier: str
+    risk_score: float
+    gnn_risk_score: float
+
+
+class TopologyEdge(BaseModel):
+    """network graph edge."""
+
+    source: str
+    target: str
+    weight: float
+    contagion_potential: float
+
+
+class TopologyResponse(BaseModel):
+    """full topology payload."""
+
+    nodes: list[TopologyNode]
+    edges: list[TopologyEdge]
+    node_count: int
+    edge_count: int
+
+
+class HealthResponse(BaseModel):
+    """health check."""
+
+    status: str
+    version: str
+
+
+# ── topology cache ───────────────────────────────────────────────────
+
+_topology_cache: dict[str, Any] | None = None
+
+
+def _load_topology() -> dict[str, Any]:
+    global _topology_cache
+    if _topology_cache is not None:
+        return _topology_cache
+    if not NETWORK_MAP.exists():
+        raise FileNotFoundError(f"network_map.json not found at {NETWORK_MAP}")
+    data = json.loads(NETWORK_MAP.read_text())
+    _topology_cache = data
+    LOG.info("topology loaded — %d nodes, %d edges",
+             len(data.get("nodes", [])), len(data.get("edges", [])))
+    return data
+
+
+# ── slippage curve generation ────────────────────────────────────────
+
+def _build_slippage_curve(
+    base_volume: float,
+    base_slippage: float,
+    points: int = 20,
+) -> list[SlippageCurve]:
+    """generate a slippage curve by scaling volume around the base."""
+    from encs_rust import AMMPool
+
+    pool = AMMPool.from_price(2000.0, 1e12)
+    curve: list[SlippageCurve] = []
+
+    for i in range(1, points + 1):
+        frac = i / points
+        vol = base_volume * frac * 2.0
+        pool_copy = AMMPool.from_price(2000.0, 1e12)
+        _, _, slip = pool_copy.execute_swap(vol, True)
+        curve.append(SlippageCurve(volume=vol, slippage_pct=slip))
+
+    return curve
+
+
+# ── routes ───────────────────────────────────────────────────────────
+
+@app.get("/health", response_model=HealthResponse)
+async def health():
+    return HealthResponse(status="ok", version=app.version)
+
+
+@app.get("/topology", response_model=TopologyResponse)
+async def get_topology():
+    """serve the st-gnn network map with nodes, edges, and risk scores."""
+    try:
+        data = _load_topology()
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    return TopologyResponse(
+        nodes=[TopologyNode(**n) for n in data["nodes"]],
+        edges=[TopologyEdge(**e) for e in data["edges"]],
+        node_count=len(data["nodes"]),
+        edge_count=len(data["edges"]),
+    )
+
+
+@app.post("/simulate", response_model=SimulationResponse)
+async def simulate(req: SimulationRequest):
+    """run the dual-layered simulation engine and optionally the llm attacker."""
+    oracle_latency_sec = req.synthetic_oracle_lag_ms / 1000.0
+
+    loop = asyncio.get_running_loop()
+
+    try:
+        metrics = await loop.run_in_executor(
+            None,
+            lambda: simulation_engine.run_simulation(
+                attack_volume=req.flash_loan_volume,
+                oracle_latency=oracle_latency_sec,
+                num_workers=req.num_workers,
+            ),
+        )
+    except Exception as exc:
+        LOG.error("simulation failed: %s", exc)
+        raise HTTPException(status_code=500, detail=f"simulation error: {exc}")
+
+    slippage_curve = _build_slippage_curve(
+        base_volume=req.flash_loan_volume,
+        base_slippage=metrics.get("max_slippage", 0.0),
+    )
+
+    llm_results: list[dict[str, Any]] | None = None
+    if req.enable_llm_attacker:
+        try:
+            llm_results = await loop.run_in_executor(
+                None,
+                lambda: agentic_attacker.run_agent_loop(
+                    max_rounds=req.llm_rounds,
+                    pool_price=req.pool_price,
+                    pool_liquidity=req.pool_liquidity,
+                ),
+            )
+        except Exception as exc:
+            LOG.warning("llm attacker failed: %s", exc)
+            llm_results = [{"error": str(exc)}]
+
+    return SimulationResponse(
+        max_slippage=metrics.get("max_slippage", 0.0),
+        mean_slippage=metrics.get("mean_slippage", 0.0),
+        total_breaches=int(metrics.get("total_breaches", 0)),
+        total_events=int(metrics.get("total_events", 0)),
+        total_liquidated=int(metrics.get("total_liquidated", 0)),
+        time_to_drain=metrics.get("time_to_drain", 0.0),
+        total_gas=int(metrics.get("total_gas", 0)),
+        layer1_seconds=metrics.get("layer1_seconds", 0.0),
+        layer2_seconds=metrics.get("layer2_seconds", 0.0),
+        slippage_curve=slippage_curve,
+        liquidation_triggered=metrics.get("total_liquidated", 0) > 0,
+        llm_attacker_results=llm_results,
+    )
+
+
+if __name__ == "__main__":
+    uvicorn.run(
+        "api:app",
+        host="0.0.0.0",
+        port=8000,
+        reload=True,
+        log_level="info",
+    )

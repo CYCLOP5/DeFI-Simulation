@@ -1,0 +1,514 @@
+"""
+dual-layered defi simulation engine.
+
+orchestrates polars parquet data, the compiled encs_rust amm core,
+and the local foundry/anvil blockchain to stress-test contagion
+scenarios via slippage-triggered liquidations.
+
+layer 1 (wind tunnel): replays historical uniswap swap events through
+the rust-native execute_swap() at nanosecond throughput, detecting
+slippage breaches in parallel across multiprocessing workers.
+
+layer 2 (crash test): when slippage exceeds the 15% threshold, fires
+real web3 transactions against the anvil-hosted VulnerableLendingPool
+to trigger on-chain liquidation and measure time-to-drain.
+
+all runs are tracked via mlflow (parameters + metrics).
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import math
+import multiprocessing
+import random
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import mlflow
+import polars as pl
+
+import web3_client
+from encs_rust import AMMPool
+
+# ── logging ───────────────────────────────────────────────────────────
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)-7s | %(message)s",
+    stream=sys.stderr,
+)
+LOG = logging.getLogger("simulation_engine")
+
+# ── constants ─────────────────────────────────────────────────────────
+
+_BASE = Path(__file__).resolve().parent
+
+DATA_DIR = _BASE / "data_output" / "uniswap" / "swaps"
+ANVIL_URL = "http://127.0.0.1:8545"
+
+SLIPPAGE_THRESHOLD = 15.0          # % — triggers layer 2
+DEFAULT_ATTACK_VOLUME = 1_000_000.0
+DEFAULT_ORACLE_LATENCY = 0.5       # seconds
+DEFAULT_LIQUIDITY = 1e12           # fallback pool liquidity
+NUM_WORKERS = multiprocessing.cpu_count() or 4
+
+
+# ── data loading ──────────────────────────────────────────────────────
+
+def load_swap_events(data_dir: Path) -> pl.DataFrame:
+    """load all swap parquet chunks, cast numeric columns, sort by time."""
+    pattern = str(data_dir / "*.parquet")
+    LOG.info("loading swap parquets from %s", pattern)
+    df = pl.read_parquet(pattern)
+
+    # etl stores sqrt_price_x96 and tick as strings — cast to numeric
+    df = df.with_columns(
+        pl.col("sqrt_price_x96").cast(pl.Float64),
+        pl.col("tick").cast(pl.Int32),
+        pl.col("amount0").cast(pl.Float64),
+        pl.col("amount1").cast(pl.Float64),
+    ).sort("timestamp")
+
+    LOG.info("loaded %d swap events across %d pools",
+             df.height, df.select("pool_id").n_unique())
+    return df
+
+
+# ── agent archetypes ──────────────────────────────────────────────────
+
+@dataclass
+class RetailAgent:
+    """retail trader: small, randomized, non-directional flow."""
+
+    agent_id: str
+    max_trade_size: float = 10_000.0
+
+    def generate_order(self, rng: random.Random) -> tuple[float, bool]:
+        """return (amount_in, zero_for_one) with uniform random sizing."""
+        amount_in = rng.uniform(1.0, self.max_trade_size)
+        zero_for_one = rng.random() < 0.5
+        return amount_in, zero_for_one
+
+
+@dataclass
+class PredatoryLiquidator:
+    """predatory agent: large directional swaps designed to move price
+    past a liquidation threshold, then seize collateral on-chain."""
+
+    agent_id: str
+    target_address: str = ""
+    attack_volume: float = DEFAULT_ATTACK_VOLUME
+
+    def generate_attack(self) -> tuple[float, bool]:
+        """return a large directional swap (always zero_for_one to crash price)."""
+        return self.attack_volume, True
+
+    def should_liquidate(self, slippage: float) -> bool:
+        """true when observed slippage breaches the threshold."""
+        return slippage >= SLIPPAGE_THRESHOLD
+
+
+# ── layer 1:  wind tunnel (multiprocessing worker) ────────────────────
+
+def _run_wind_tunnel_chunk(
+    rows: list[dict[str, Any]],
+    pool_params: dict[str, Any],
+    attack_volume: float,
+) -> list[dict[str, Any]]:
+    """replay a chunk of historical swaps through the rust amm core.
+
+    this function runs inside a multiprocessing worker.  it instantiates
+    its own AMMPool (no shared mutable state) and iterates every row to
+    compute slippage at native speed.
+
+    synthetic agent orders are injected between historical events to
+    simulate retail noise and predatory pressure.
+    """
+    pool = AMMPool(
+        pool_params["sqrt_price_x96"],
+        pool_params["tick"],
+        pool_params["liquidity"],
+    )
+
+    rng = random.Random(hash(multiprocessing.current_process().name))
+    retail = RetailAgent(agent_id="retail-bg", max_trade_size=5_000.0)
+    predator = PredatoryLiquidator(
+        agent_id="predator",
+        attack_volume=attack_volume,
+    )
+
+    results: list[dict[str, Any]] = []
+
+    for row in rows:
+        # ── historical swap replay ────────────────────────────────────
+        amount0 = float(row["amount0"])
+        amount1 = float(row["amount1"])
+        zero_for_one = amount0 > 0
+        amount_in = abs(amount0) if zero_for_one else abs(amount1)
+
+        if amount_in <= 0:
+            continue
+
+        amount_out, exec_price, slippage_pct = pool.execute_swap(
+            amount_in, zero_for_one,
+        )
+
+        record: dict[str, Any] = {
+            "timestamp":        row.get("timestamp", ""),
+            "source":           "historical",
+            "amount_in":        amount_in,
+            "zero_for_one":     zero_for_one,
+            "amount_out":       amount_out,
+            "exec_price":       exec_price,
+            "slippage_pct":     slippage_pct,
+            "pool_price_after": pool.price(),
+            "breach":           slippage_pct >= SLIPPAGE_THRESHOLD,
+        }
+        results.append(record)
+
+        # ── retail background noise (inject every 5th event) ──────────
+        if len(results) % 5 == 0:
+            r_amt, r_zfo = retail.generate_order(rng)
+            r_out, r_ep, r_slip = pool.execute_swap(r_amt, r_zfo)
+            results.append({
+                "timestamp":        row.get("timestamp", ""),
+                "source":           "retail",
+                "amount_in":        r_amt,
+                "zero_for_one":     r_zfo,
+                "amount_out":       r_out,
+                "exec_price":       r_ep,
+                "slippage_pct":     r_slip,
+                "pool_price_after": pool.price(),
+                "breach":           r_slip >= SLIPPAGE_THRESHOLD,
+            })
+
+        # ── predatory pressure (inject after every breach) ────────────
+        if slippage_pct >= SLIPPAGE_THRESHOLD * 0.5:
+            p_amt, p_zfo = predator.generate_attack()
+            p_out, p_ep, p_slip = pool.execute_swap(p_amt, p_zfo)
+            results.append({
+                "timestamp":        row.get("timestamp", ""),
+                "source":           "predator",
+                "amount_in":        p_amt,
+                "zero_for_one":     p_zfo,
+                "amount_out":       p_out,
+                "exec_price":       p_ep,
+                "slippage_pct":     p_slip,
+                "pool_price_after": pool.price(),
+                "breach":           p_slip >= SLIPPAGE_THRESHOLD,
+            })
+
+    return results
+
+
+# ── layer 2:  crash test (main process, on-chain) ─────────────────────
+
+def run_crash_test(
+    breaches: list[dict[str, Any]],
+    oracle_latency: float,
+) -> list[dict[str, Any]]:
+    """fire real web3 transactions for every slippage breach.
+
+    deploys the full contract stack once, sets up a victim position,
+    then manipulates the oracle and triggers liquidation for each
+    breach event detected in layer 1.  runs single-process because
+    web3 provider state is not fork-safe.
+    """
+    if not breaches:
+        LOG.info("layer 2: no breaches to process")
+        return []
+
+    LOG.info("layer 2: deploying contract stack to anvil …")
+    stack = web3_client.deploy_full_stack(ANVIL_URL)
+    w3 = stack["w3"]
+    pool_contract = stack["pool"]
+    registry = stack["registry"]
+    admin_key = stack["admin_key"]
+
+    # accounts: [0]=admin, [1]=victim/borrower, [2]=liquidator
+    victim_key = web3_client.ANVIL_ACCOUNTS[1]
+    liquidator_key = web3_client.ANVIL_ACCOUNTS[2]
+    victim_addr = w3.eth.account.from_key(victim_key).address
+    liquidator_addr = w3.eth.account.from_key(liquidator_key).address
+
+    # ── bootstrap victim position ─────────────────────────────────────
+    deposit_amt = w3.to_wei(10, "ether")
+    collateral_amt = w3.to_wei(5, "ether")
+    borrow_amt = w3.to_wei(3, "ether")
+
+    web3_client.deposit(w3, pool_contract, victim_key, deposit_amt)
+    web3_client.post_collateral(w3, pool_contract, victim_key, collateral_amt)
+    web3_client.borrow(w3, pool_contract, victim_key, borrow_amt)
+    LOG.info("layer 2: victim position established — collateral=%s  debt=%s",
+             collateral_amt, borrow_amt)
+
+    # ── grant LIQUIDATOR role ─────────────────────────────────────────
+    web3_client.assign_kyc_role(
+        w3, registry, admin_key,
+        liquidator_addr, "LIQUIDATOR", "sim-liquidator",
+    )
+
+    on_chain_results: list[dict[str, Any]] = []
+
+    for idx, breach in enumerate(breaches):
+        # derive a crashed oracle price from the breach's slippage
+        crash_factor = max(0.01, 1.0 - breach["slippage_pct"] / 100.0)
+        new_oracle_price = int(2000 * crash_factor * 1e18)
+
+        t0 = time.perf_counter()
+
+        # manipulate oracle → simulate latency → liquidate
+        web3_client.update_oracle_price(
+            w3, pool_contract, admin_key, new_oracle_price,
+        )
+
+        if oracle_latency > 0:
+            time.sleep(oracle_latency)
+
+        try:
+            health = web3_client.get_health_factor(
+                w3, pool_contract, victim_addr,
+            )
+        except Exception:
+            health = 0
+
+        tx_hash = ""
+        gas_used = 0
+        liquidated = False
+
+        # health factor < 1e18 means undercollateralized
+        if health < 10**18:
+            try:
+                receipt = web3_client.liquidate(
+                    w3, pool_contract, liquidator_key, victim_addr,
+                )
+                tx_hash = receipt["transactionHash"].hex()
+                gas_used = receipt["gasUsed"]
+                liquidated = True
+            except Exception as exc:
+                LOG.warning("layer 2: liquidation tx failed — %s", exc)
+
+        time_to_drain = time.perf_counter() - t0
+
+        on_chain_results.append({
+            "breach_idx":       idx,
+            "timestamp":        breach.get("timestamp", ""),
+            "slippage_pct":     breach["slippage_pct"],
+            "oracle_price":     new_oracle_price,
+            "health_factor":    health,
+            "liquidated":       liquidated,
+            "tx_hash":          tx_hash,
+            "gas_used":         gas_used,
+            "time_to_drain":    time_to_drain,
+        })
+
+        if liquidated:
+            LOG.info(
+                "layer 2: [%d/%d] liquidated — slippage=%.2f%%  "
+                "gas=%d  ttd=%.4fs  tx=%s",
+                idx + 1, len(breaches),
+                breach["slippage_pct"],
+                gas_used,
+                time_to_drain,
+                tx_hash[:16] + "…",
+            )
+
+            # re-establish victim position for subsequent breaches
+            try:
+                web3_client.deposit(w3, pool_contract, victim_key, deposit_amt)
+                web3_client.post_collateral(w3, pool_contract, victim_key, collateral_amt)
+                web3_client.borrow(w3, pool_contract, victim_key, borrow_amt)
+                # restore oracle
+                web3_client.update_oracle_price(
+                    w3, pool_contract, admin_key, 2000 * 10**18,
+                )
+            except Exception as exc:
+                LOG.warning("layer 2: failed to reset victim — %s", exc)
+                break
+
+    LOG.info("layer 2: completed %d on-chain events (%d liquidated)",
+             len(on_chain_results),
+             sum(1 for r in on_chain_results if r["liquidated"]))
+    return on_chain_results
+
+
+# ── orchestrator ──────────────────────────────────────────────────────
+
+def run_simulation(
+    attack_volume: float = DEFAULT_ATTACK_VOLUME,
+    oracle_latency: float = DEFAULT_ORACLE_LATENCY,
+    num_workers: int = NUM_WORKERS,
+    data_dir: Path = DATA_DIR,
+) -> dict[str, Any]:
+    """full simulation: load data → layer 1 (parallel) → layer 2 (on-chain).
+
+    returns aggregated metrics dict suitable for mlflow logging.
+    """
+    LOG.info("═══ simulation start ═══  workers=%d  attack_volume=%.0f  "
+             "oracle_latency=%.2fs", num_workers, attack_volume, oracle_latency)
+
+    # ── load data ─────────────────────────────────────────────────────
+    df = load_swap_events(data_dir)
+
+    # extract initial pool state from the first row
+    first = df.row(0, named=True)
+    pool_params: dict[str, Any] = {
+        "sqrt_price_x96": float(first["sqrt_price_x96"]),
+        "tick":           int(first["tick"]),
+        "liquidity":      DEFAULT_LIQUIDITY,
+    }
+    LOG.info("pool seed — sqrt_price_x96=%.2f  tick=%d  liquidity=%.0f",
+             pool_params["sqrt_price_x96"],
+             pool_params["tick"],
+             pool_params["liquidity"])
+
+    # ── partition into chunks for multiprocessing ─────────────────────
+    total_rows = df.height
+    chunk_size = math.ceil(total_rows / num_workers)
+    all_rows = df.to_dicts()
+
+    chunks = [
+        all_rows[i : i + chunk_size]
+        for i in range(0, total_rows, chunk_size)
+    ]
+    LOG.info("partitioned %d rows into %d chunks (≈%d rows each)",
+             total_rows, len(chunks), chunk_size)
+
+    # ── layer 1:  wind tunnel (parallel replay) ──────────────────────
+    LOG.info("layer 1: launching %d workers …", num_workers)
+    t_start = time.perf_counter()
+
+    args = [(chunk, pool_params, attack_volume) for chunk in chunks]
+
+    with multiprocessing.Pool(processes=num_workers) as mp_pool:
+        chunk_results = mp_pool.starmap(_run_wind_tunnel_chunk, args)
+
+    all_results: list[dict[str, Any]] = []
+    for cr in chunk_results:
+        all_results.extend(cr)
+
+    t_layer1 = time.perf_counter() - t_start
+    LOG.info("layer 1: processed %d events in %.3fs (%.0f events/s)",
+             len(all_results), t_layer1,
+             len(all_results) / t_layer1 if t_layer1 > 0 else 0)
+
+    # ── extract breach events ─────────────────────────────────────────
+    breaches = [r for r in all_results if r.get("breach")]
+    slippages = [r["slippage_pct"] for r in all_results if r["slippage_pct"] > 0]
+
+    max_slippage = max(slippages) if slippages else 0.0
+    mean_slippage = sum(slippages) / len(slippages) if slippages else 0.0
+    total_breaches = len(breaches)
+
+    LOG.info("layer 1: max_slippage=%.4f%%  mean_slippage=%.4f%%  "
+             "breaches=%d/%d",
+             max_slippage, mean_slippage,
+             total_breaches, len(all_results))
+
+    # ── layer 2:  crash test (on-chain liquidations) ──────────────────
+    t_start_l2 = time.perf_counter()
+    on_chain = run_crash_test(breaches, oracle_latency)
+    t_layer2 = time.perf_counter() - t_start_l2
+
+    ttd_values = [r["time_to_drain"] for r in on_chain if r["liquidated"]]
+    median_ttd = _median(ttd_values) if ttd_values else 0.0
+    total_liquidated = sum(1 for r in on_chain if r["liquidated"])
+    total_gas = sum(r["gas_used"] for r in on_chain)
+
+    LOG.info("layer 2: %d liquidated in %.3fs  median_ttd=%.4fs  "
+             "total_gas=%d",
+             total_liquidated, t_layer2, median_ttd, total_gas)
+
+    metrics = {
+        "max_slippage":      max_slippage,
+        "mean_slippage":     mean_slippage,
+        "total_breaches":    float(total_breaches),
+        "total_events":      float(len(all_results)),
+        "total_liquidated":  float(total_liquidated),
+        "time_to_drain":     median_ttd,
+        "total_gas":         float(total_gas),
+        "layer1_seconds":    t_layer1,
+        "layer2_seconds":    t_layer2,
+    }
+
+    LOG.info("═══ simulation complete ═══")
+    return metrics
+
+
+# ── helpers ───────────────────────────────────────────────────────────
+
+def _median(values: list[float]) -> float:
+    """compute median without numpy dependency."""
+    if not values:
+        return 0.0
+    s = sorted(values)
+    n = len(s)
+    if n % 2 == 1:
+        return s[n // 2]
+    return (s[n // 2 - 1] + s[n // 2]) / 2.0
+
+
+# ── cli entry point ──────────────────────────────────────────────────
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="dual-layered defi simulation engine",
+    )
+    parser.add_argument(
+        "--attack-volume", type=float, default=DEFAULT_ATTACK_VOLUME,
+        help="notional size of predatory swap (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--oracle-latency", type=float, default=DEFAULT_ORACLE_LATENCY,
+        help="simulated oracle update delay in seconds (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--workers", type=int, default=NUM_WORKERS,
+        help="multiprocessing workers for layer 1 (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--data-dir", type=Path, default=DATA_DIR,
+        help="path to uniswap/swaps parquet directory",
+    )
+
+    args = parser.parse_args()
+
+    # ── mlflow tracking ───────────────────────────────────────────────
+    mlflow.set_experiment("defi-contagion-simulation")
+
+    with mlflow.start_run(run_name="sim-engine"):
+        mlflow.log_params({
+            "attack_volume":    args.attack_volume,
+            "oracle_latency":   args.oracle_latency,
+            "num_workers":      args.workers,
+            "slippage_threshold": SLIPPAGE_THRESHOLD,
+            "data_dir":         str(args.data_dir),
+        })
+
+        metrics = run_simulation(
+            attack_volume=args.attack_volume,
+            oracle_latency=args.oracle_latency,
+            num_workers=args.workers,
+            data_dir=args.data_dir,
+        )
+
+        mlflow.log_metrics(metrics)
+
+        LOG.info("mlflow run logged — params + %d metrics", len(metrics))
+
+        # print summary table
+        print("\n┌─────────────────────────────────────┐")
+        print("│     simulation results              │")
+        print("├─────────────────────┬───────────────┤")
+        for key, val in metrics.items():
+            print(f"│ {key:<19s} │ {val:>13.4f} │")
+        print("└─────────────────────┴───────────────┘")
+
+
+if __name__ == "__main__":
+    main()
