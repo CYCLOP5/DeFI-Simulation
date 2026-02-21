@@ -1,11 +1,9 @@
-import { useRef } from "react";
-import { motion, useScroll, useTransform } from "framer-motion";
+import { motion } from "framer-motion";
 import {
-  Network,
+  Zap,
   BrainCircuit,
-  Gamepad2,
-  CloudLightning,
-  ArrowDown,
+  Bot,
+  ArrowDownUp,
   ShieldAlert,
 } from "lucide-react";
 import GlassPanel from "../components/GlassPanel";
@@ -85,55 +83,52 @@ export default function Methodology() {
             Methodology
           </h1>
           <p className="text-text-secondary text-lg leading-relaxed mb-16">
-            A deep-dive into the four computational layers powering the ENCS
-            engine: clearing physics, graph intelligence, strategic game theory,
-            and climate contagion modelling.
+            A deep-dive into the four computational layers powering the Rust-eze
+            DeFi simulation engine: flash loan mechanics, graph intelligence,
+            agentic AI attack modelling, and AMM slippage physics.
           </p>
         </FadeIn>
 
-        {/* ── A. EISENBERG-NOE ─────────────────────────────────────── */}
+        {/* ── A. FLASH LOAN ENGINE ─────────────────────────────────── */}
         <FadeIn>
           <GlassPanel className="mb-12">
             <SectionHead
-              icon={Network}
-              label="Layer 1 — Physics"
-              title="Eisenberg-Noe Clearing"
+              icon={Zap}
+              label="Layer 1 — Flash Loan Engine"
+              title="Atomic Liquidity Drain"
               color="green"
             />
 
             <p className="text-text-secondary leading-relaxed mb-4">
-              The interbank network is an{" "}
-              <span className="text-white">N × N weighted directed graph</span>,
-              where entry <Tex>{"W_{ij}"}</Tex> represents what bank{" "}
-              <Tex>{"i"}</Tex> owes bank <Tex>{"j"}</Tex>. The total obligation
-              of bank <Tex>{"i"}</Tex> is:
+              A flash loan is an{" "}
+              <span className="text-white">uncollateralized atomic transaction</span>{" "}
+              that borrows, manipulates, and repays within a single block. The
+              simulation models the impact of flash loans of volume{" "}
+              <Tex>{"V_{\\text{FL}}"}</Tex> on a target liquidity pool:
             </p>
 
-            <TexBlock>{"\\bar{p}_i = \\sum_{j=1}^{N} W_{ij}"}</TexBlock>
+            <TexBlock>{"\\Delta x = \\frac{V_{\\text{FL}}}{P_{\\text{pool}}}"}</TexBlock>
 
             <p className="text-text-secondary leading-relaxed mb-4">
-              Each bank has <b className="text-white">external assets</b>{" "}
-              <Tex>{"e_i"}</Tex> and receives payments from counterparties. The
-              clearing vector <Tex>{"\\mathbf{p}^*"}</Tex> satisfies:
+              The pool&rsquo;s constant-product invariant{" "}
+              <Tex>{"k = x \\cdot y"}</Tex> determines the resulting price impact.
+              After the flash loan injection, the effective price becomes:
             </p>
 
             <TexBlock>
-              {
-                "p_i^* = \\min\\!\\left(\\bar{p}_i,\\; e_i + \\sum_{j=1}^{N} \\frac{W_{ji}}{\\bar{p}_j}\\, p_j^*\\right)"
-              }
+              {"P' = \\frac{y \\cdot x}{(x + \\Delta x)^2}"}
             </TexBlock>
 
             <p className="text-text-secondary leading-relaxed mb-4">
-              This fixed-point is computed via <b className="text-white">Picard iteration</b>{" "}
-              (Fictitious Default Algorithm). Banks that cannot meet full obligations
-              are classified as:
+              The flash loan triggers cascading liquidations when the price deviation
+              exceeds protocol thresholds. Protocols are classified as:
             </p>
 
             <div className="grid grid-cols-3 gap-3 mt-4">
               {[
-                { status: "Safe", color: "text-stability-green", desc: "p* = p̄" },
-                { status: "Distressed", color: "text-amber-warn", desc: "≥50% equity lost" },
-                { status: "Default", color: "text-crisis-red", desc: "p* < p̄" },
+                { status: "Healthy", color: "text-stability-green", desc: "No liquidation risk" },
+                { status: "At Risk", color: "text-amber-warn", desc: "Near liquidation threshold" },
+                { status: "Liquidated", color: "text-crisis-red", desc: "Collateral seized" },
               ].map(({ status, color, desc }) => (
                 <div key={status} className="glass rounded-lg p-3 text-center">
                   <span className={`text-sm font-bold font-[family-name:var(--font-mono)] ${color}`}>
@@ -145,71 +140,69 @@ export default function Methodology() {
             </div>
 
             <p className="text-text-secondary leading-relaxed mt-6 text-sm">
-              The intraday extension adds <b className="text-white">fire-sale price impact</b>{" "}
-              (<Tex>{"\\alpha"}</Tex>), <b className="text-white">panic withdrawal</b>{" "}
-              (<Tex>{"\\rho"}</Tex>), and <b className="text-white">margin spirals</b> that
-              amplify the cascade across discrete time-steps, implemented in Rust
-              for performance.
+              The Rust engine calculates real-time slippage via the{" "}
+              <b className="text-white">AMM constant-product formula</b>, propagating
+              price impact across interconnected pools. Multi-hop flash loans are
+              modelled as sequential pool drains with compounding slippage.
             </p>
 
             <div className="mt-6 glass rounded-lg p-4 border border-stability-green/10">
               <h4 className="text-sm font-bold text-stability-green font-[family-name:var(--font-mono)] uppercase tracking-wider mb-3">
-                Liquidity Spirals
+                Slippage Curve
               </h4>
               <p className="text-text-secondary text-sm leading-relaxed mb-3">
-                The Rust engine explicitly calculates <b className="text-white">variation margin calls</b>{" "}
-                when asset prices drop. For each bank <Tex>{"i"}</Tex> with derivatives notional <Tex>{"D_i"}</Tex>:
+                For a constant-product AMM with reserves{" "}
+                <Tex>{"(x, y)"}</Tex>, a trade of size <Tex>{"\\Delta x"}</Tex>{" "}
+                produces slippage:
               </p>
               <TexBlock>
-                {"M_i = D_i \\cdot (1 - P_t) \\cdot m_{\\text{sens}}"}
+                {"S(\\Delta x) = 1 - \\frac{x}{x + \\Delta x} = \\frac{\\Delta x}{x + \\Delta x}"}
               </TexBlock>
               <p className="text-text-secondary text-sm leading-relaxed">
-                If external assets are insufficient to meet the margin call, the bank
-                is forced to <b className="text-crisis-red">liquidate assets</b>, driving
-                prices further down and triggering additional margin calls across the
-                network — a self-reinforcing liquidity spiral.
+                This non-linear relationship means slippage grows{" "}
+                <b className="text-crisis-red">quadratically</b> with trade size
+                relative to pool liquidity, creating cliff-edge dynamics for large
+                flash loans.
               </p>
             </div>
 
             <div className="mt-6 glass rounded-lg p-4 border border-neon-purple/10">
               <h4 className="text-sm font-bold text-neon-purple font-[family-name:var(--font-mono)] uppercase tracking-wider mb-3">
-                CCP Skin-in-the-Game
+                Oracle Lag Exploitation
               </h4>
               <p className="text-text-secondary text-sm leading-relaxed mb-3">
-                When central clearing is enabled, the CCP Default Fund is <b className="text-white">not conjured from thin air</b>.
-                Each member bank pre-pledges <b className="text-white">a pro-rata share</b> of the fund, which is deducted from
-                their equity and total assets up-front:
+                When oracle price feeds lag the true AMM spot price by{" "}
+                <Tex>{"\\delta_t"}</Tex> milliseconds, an attacker can exploit
+                the discrepancy:
               </p>
               <TexBlock>
-                {"\\text{cost}_i = \\frac{E_{\\text{CCP}}}{N}, \\quad A_i \\leftarrow A_i - \\text{cost}_i, \\quad E_i \\leftarrow E_i - \\text{cost}_i"}
+                {"P_{\\text{oracle}}(t) = P_{\\text{spot}}(t - \\delta_t)"}
               </TexBlock>
               <p className="text-text-secondary text-sm leading-relaxed">
-                This ensures <b className="text-stability-green">conservation of money</b> — the CCP
-                is capitalised by the banks it protects, not by fictional equity.
+                This stale price window enables <b className="text-crisis-red">arbitrage extraction</b> —
+                the attacker borrows at the stale oracle price, manipulates the AMM
+                spot price via the flash loan, then profits from the discrepancy before
+                the oracle updates.
               </p>
             </div>
 
             <div className="mt-6 glass rounded-lg p-4 border border-amber-500/10">
               <h4 className="text-sm font-bold text-amber-400 font-[family-name:var(--font-mono)] uppercase tracking-wider mb-3 flex items-center gap-2">
-                <ShieldAlert className="h-4 w-4" /> Circuit Breaker (Trading Halt)
+                <ShieldAlert className="h-4 w-4" /> Liquidation Cascade
               </h4>
               <p className="text-text-secondary text-sm leading-relaxed mb-3">
-                Real-world exchanges employ <b className="text-white">circuit breakers</b> that
-                halt trading when prices drop beyond a threshold in a single session.
-                ENCS implements this as a <b className="text-white">hard halt</b>: when the
-                global asset price falls below the floor, all liquidations freeze for
-                the remaining intraday steps.
+                When the flash loan depresses collateral prices below a lending
+                protocol&rsquo;s liquidation threshold, a cascade unfolds:
               </p>
               <TexBlock>
-                {"P_t \\leq P_0 \\cdot (1 - \\delta_{\\text{CB}}) \\;\\Longrightarrow\\; V_{t'} = 0 \\quad \\forall\\, t' \\geq t"}
+                {"\\text{LTV}_i = \\frac{\\text{Debt}_i}{\\text{Collateral}_i \\cdot P'} > \\text{LTV}_{\\max} \\;\\Longrightarrow\\; \\text{LIQUIDATE}"}
               </TexBlock>
               <p className="text-text-secondary text-sm leading-relaxed">
-                Where <Tex>{"\\delta_{\\text{CB}}"}</Tex> is the configurable halt threshold
-                (e.g. 15%). This demonstrates a key regulatory design insight: circuit
-                breakers <b className="text-stability-green">prevent total collapse</b> by
-                interrupting the self-reinforcing fire-sale spiral, at the cost of
-                temporarily freezing liquidity. The A/B comparison — with and without
-                the breaker — quantifies exactly how much systemic damage the halt prevents.
+                Each liquidation adds selling pressure to the pool, further
+                depressing prices and triggering additional liquidations — a
+                self-reinforcing <b className="text-crisis-red">liquidation spiral</b>.
+                The simulation tracks total gas costs, time-to-drain, and total
+                value liquidated across the cascade.
               </p>
             </div>
           </GlassPanel>
@@ -221,40 +214,27 @@ export default function Methodology() {
             <SectionHead
               icon={BrainCircuit}
               label="Layer 2 — AI"
-              title="Graph Neural Network"
+              title="Graph Neural Network (DeFi Topology)"
               color="blue"
             />
 
             <p className="text-text-secondary leading-relaxed mb-4">
               An <b className="text-white">edge-aware PNA</b> (Principal Neighbourhood Aggregation)
-              model learns to predict bank risk frequency from the interbank topology.
-              It uses multi-aggregators and degree scalers for hub-heavy networks. Each
-              node has a <b className="text-white">13-dimensional feature vector</b> (7 base + 6 topology):
+              model learns to predict protocol risk scores from the DeFi protocol
+              interconnection topology. It uses multi-aggregators and degree scalers
+              for hub-heavy networks. Each node has a{" "}
+              <b className="text-white">13-dimensional feature vector</b>:
             </p>
 
             <div className="glass rounded-lg p-4 mb-4 font-[family-name:var(--font-mono)] text-sm">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-text-secondary">
-                <div>
-                  <span className="text-data-blue">0.</span> log(total_assets)
-                </div>
-                <div>
-                  <span className="text-data-blue">1.</span> leverage_ratio
-                </div>
-                <div>
-                  <span className="text-data-blue">2.</span> log(out_strength + 1)
-                </div>
-                <div>
-                  <span className="text-data-blue">3.</span> log(in_strength + 1)
-                </div>
-                <div>
-                  <span className="text-data-blue">4.</span> interbank_ratio
-                </div>
-                <div>
-                  <span className="text-data-blue">5.</span> log(equity_capital + 1)
-                </div>
-                <div>
-                  <span className="text-data-blue">6.</span> log(deriv_notional + 1)
-                </div>
+                <div><span className="text-data-blue">0.</span> log(tvl)</div>
+                <div><span className="text-data-blue">1.</span> risk_score</div>
+                <div><span className="text-data-blue">2.</span> log(out_degree + 1)</div>
+                <div><span className="text-data-blue">3.</span> log(in_degree + 1)</div>
+                <div><span className="text-data-blue">4.</span> composability_ratio</div>
+                <div><span className="text-data-blue">5.</span> log(liquidity_depth + 1)</div>
+                <div><span className="text-data-blue">6.</span> log(flash_loan_volume + 1)</div>
               </div>
             </div>
 
@@ -267,10 +247,10 @@ export default function Methodology() {
             </TexBlock>
 
             <p className="text-text-secondary leading-relaxed text-sm">
-              Trained on Monte Carlo simulations across three regimes, then
-              <b className="text-white"> aggregated into a single risk-frequency graph</b>.
+              Trained on historical DeFi exploit data and protocol failure scenarios,
+              then <b className="text-white">aggregated into a continuous risk score</b>.
               The objective is <b className="text-white">weighted MSE regression</b> to predict
-              each bank’s risk frequency in [0,1].
+              each protocol&rsquo;s contagion risk in [0,1].
             </p>
 
             <div className="mt-6 glass rounded-lg p-4 border border-data-blue/10">
@@ -295,204 +275,193 @@ export default function Methodology() {
           </GlassPanel>
         </FadeIn>
 
-        {/* ── C. GAME THEORY ───────────────────────────────────────── */}
+        {/* ── C. AGENTIC AI ATTACKER ───────────────────────────────── */}
         <FadeIn delay={0.15}>
           <GlassPanel className="mb-12">
             <SectionHead
-              icon={Gamepad2}
-              label="Layer 3 — Strategic"
-              title="Networked Bayesian Coordination Game"
+              icon={Bot}
+              label="Layer 3 — Agentic AI"
+              title="LLM-Driven Attack Simulation"
               color="purple"
             />
 
             <p className="text-text-secondary leading-relaxed mb-4">
-              Unlike classical Morris &amp; Shin (1998) where each <em>bank</em> makes a
-              single roll-over/withdraw decision, ENCS assigns a{" "}
-              <b className="text-white">per-edge Bayesian agent</b> to every directed
-              interbank exposure <Tex>{"(i \\to j)"}</Tex>. Each agent independently
-              decides whether lender <Tex>{"i"}</Tex> should{" "}
-              <b className="text-white">Roll Over</b> (stay) or{" "}
-              <b className="text-white">Withdraw</b> (run) on its exposure to
-              borrower <Tex>{"j"}</Tex>, based on expected utility:
+              The agentic attacker uses an LLM (large language model) to
+              autonomously discover and execute multi-step DeFi exploits. Unlike
+              static attack playbooks, the AI agent{" "}
+              <b className="text-white">dynamically reasons</b> about pool state,
+              oracle conditions, and cross-protocol composability to construct
+              novel attack vectors:
             </p>
 
-            <TexBlock>{"U_{i \\to j} = \\mathbb{E}[\\text{Return}] - \\lambda^{\\text{eff}}_i \\cdot \\text{Risk}"}</TexBlock>
+            <TexBlock>{"\\text{Exploit}_{\\text{LLM}} = \\arg\\max_{\\mathbf{a} \\in \\mathcal{A}} \\; \\text{Profit}(\\mathbf{a}) - \\text{Gas}(\\mathbf{a})"}</TexBlock>
 
             <div className="glass rounded-lg p-4 mb-4 text-sm">
-              <p className="text-text-secondary mb-2">Concretely, the engine evaluates two payoffs per edge-agent per step:</p>
+              <p className="text-text-secondary mb-2">The agent operates in a multi-round loop:</p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="glass rounded p-3">
-                  <span className="text-stability-green font-[family-name:var(--font-mono)] text-xs">Roll Over</span>
-                  <TexBlock>{"U_{\\text{stay}} = (1-p)(1+r) + pR - \\lambda^{\\text{eff}}\\sigma"}</TexBlock>
+                  <span className="text-neon-purple font-[family-name:var(--font-mono)] text-xs">Round N</span>
+                  <p className="text-text-secondary text-sm mt-2">
+                    Observe pool state → Identify vulnerability → Construct exploit
+                    transaction → Simulate outcome
+                  </p>
                 </div>
                 <div className="glass rounded p-3">
-                  <span className="text-crisis-red font-[family-name:var(--font-mono)] text-xs">Withdraw</span>
-                  <TexBlock>{"U_{\\text{run}} = 1 + m"}</TexBlock>
+                  <span className="text-stability-green font-[family-name:var(--font-mono)] text-xs">Feedback</span>
+                  <p className="text-text-secondary text-sm mt-2">
+                    Evaluate profit/loss → Refine strategy → Escalate or pivot to
+                    alternate attack vector
+                  </p>
                 </div>
               </div>
               <p className="text-text-muted text-xs mt-2">
-                Where <Tex>{"r"}</Tex> = interest rate, <Tex>{"R"}</Tex> = recovery rate,{" "}
-                and <Tex>{"m"}</Tex> = <b className="text-white">margin pressure</b> — a liquidity premium that
-                rises with market-wide volatility and accumulated fire-sale damage,
-                coupling the clearing layer directly into strategic decisions.
+                Each round produces a structured action with calculated profit,
+                gas cost, and a natural-language reasoning trace for auditability.
               </p>
             </div>
 
             <div className="glass rounded-lg p-4 mb-6 border border-neon-purple/10">
               <h4 className="text-sm font-bold text-neon-purple font-[family-name:var(--font-mono)] uppercase tracking-wider mb-3">
-                Dynamic Risk Aversion
+                Attack Vector Discovery
               </h4>
               <p className="text-text-secondary text-sm leading-relaxed mb-3">
-                Risk aversion <Tex>{"\\lambda"}</Tex> is <b className="text-white">not fixed</b>.
-                As a bank&rsquo;s equity erodes during the crisis, its effective risk
-                aversion rises — capturing the empirical observation that distressed
-                institutions become increasingly conservative and prone to hoarding:
+                The LLM agent has access to real-time pool metrics and can
+                reason about:
               </p>
-              <TexBlock>
-                {"\\lambda^{\\text{eff}}_i = \\lambda_{\\text{base}} \\cdot \\left(1 + \\alpha \\cdot \\frac{E_i^0 - E_i^{(t)}}{E_i^0}\\right)"}
-              </TexBlock>
-              <p className="text-text-secondary text-sm leading-relaxed">
-                Where <Tex>{"\\alpha = 2"}</Tex> is the amplification factor and{" "}
-                <Tex>{"E_i^0"}</Tex> is initial equity. A bank that has lost 50% of
-                its equity will have <Tex>{"\\lambda^{\\text{eff}} = 2\\lambda"}</Tex>,
-                making it twice as likely to withdraw — accelerating the cascade.
-              </p>
+              <div className="grid grid-cols-2 gap-3 text-xs text-text-secondary">
+                <div className="glass rounded p-2">
+                  <span className="text-crisis-red font-[family-name:var(--font-mono)]">Price Manipulation</span>
+                  <p className="mt-1">Sandwich attacks, oracle front-running</p>
+                </div>
+                <div className="glass rounded p-2">
+                  <span className="text-crisis-red font-[family-name:var(--font-mono)]">Liquidity Drain</span>
+                  <p className="mt-1">Flash loan cascades, pool imbalance exploits</p>
+                </div>
+                <div className="glass rounded p-2">
+                  <span className="text-crisis-red font-[family-name:var(--font-mono)]">Governance Attacks</span>
+                  <p className="mt-1">Flash-borrow voting power, proposal manipulation</p>
+                </div>
+                <div className="glass rounded p-2">
+                  <span className="text-crisis-red font-[family-name:var(--font-mono)]">Cross-Protocol</span>
+                  <p className="mt-1">Composability exploits across integrated protocols</p>
+                </div>
+              </div>
             </div>
-
-            <p className="text-text-secondary leading-relaxed mb-4">
-              Each edge-agent receives a <b className="text-white">private signal</b>{" "}
-              <Tex>{"x_{ij} = \\theta_j + \\varepsilon_{ij}"}</Tex> about the
-              borrower&rsquo;s true state, and a{" "}
-              <b className="text-white">public signal</b> <Tex>{"y"}</Tex> (from the GNN
-              risk layer). The Bayesian posterior for <Tex>{"\\theta_j"}</Tex>:
-            </p>
-
-            <TexBlock>
-              {
-                "\\mu_{\\text{post}} = \\frac{\\alpha \\cdot y + \\beta \\cdot x_{ij}}{\\alpha + \\beta}, \\quad \\sigma^2_{\\text{post}} = \\frac{1}{\\alpha + \\beta}"
-              }
-            </TexBlock>
-
-            <p className="text-text-secondary leading-relaxed mb-4">
-              Where <Tex>{"\\alpha"}</Tex> = public precision and <Tex>{"\\beta"}</Tex>{" "}
-              = private precision. The probability of default:
-            </p>
-
-            <TexBlock>
-              {
-                "P(\\theta_j < 0) = \\Phi\\!\\left(\\frac{-\\mu_{\\text{post}}}{\\sigma_{\\text{post}}}\\right)"
-              }
-            </TexBlock>
 
             <div className="grid grid-cols-2 gap-3 mt-6">
               <div className="glass rounded-lg p-4">
                 <p className="text-xs font-[family-name:var(--font-mono)] text-crisis-red uppercase tracking-wider mb-1">
-                  Opaque Regime
+                  Adversarial Mode
                 </p>
                 <p className="text-text-secondary text-sm">
-                  Public signal uninformative → edge-agents rely on noisy private
-                  signals → coordination failure → self-fulfilling panics.
+                  LLM maximizes extracted value, testing protocol resilience
+                  under worst-case AI-driven attacks.
                 </p>
               </div>
               <div className="glass rounded-lg p-4">
                 <p className="text-xs font-[family-name:var(--font-mono)] text-stability-green uppercase tracking-wider mb-1">
-                  Transparent Regime
+                  Defensive Mode
                 </p>
                 <p className="text-text-secondary text-sm">
-                  GNN provides accurate public signal → beliefs converge →
-                  coordination succeeds → capital saved.
+                  Results reveal which protocols are vulnerable, informing
+                  parameter tuning and circuit breaker placement.
                 </p>
               </div>
             </div>
 
             <div className="mt-6 glass rounded-lg p-4 border border-crisis-red/10">
               <h4 className="text-sm font-bold text-crisis-red font-[family-name:var(--font-mono)] uppercase tracking-wider mb-3">
-                Self-Fulfilling Feedback Loop
+                MEV Extraction Pipeline
               </h4>
               <p className="text-text-secondary text-sm leading-relaxed">
-                Aggregate edge-level withdrawals trigger <b className="text-white">fire-sale losses</b>{" "}
-                that degrade the effective solvency signal seen by all agents at the
-                next time-step:
+                The agent simulates <b className="text-white">Maximal Extractable Value (MEV)</b>{" "}
+                strategies including sandwich attacks, just-in-time liquidity, and
+                backrunning. Each strategy is evaluated against the current mempool
+                state and gas price conditions:
               </p>
               <TexBlock>
-                {"\\theta_{\\text{eff}}^{(t)} = \\theta \\cdot \\left(1 - 0.5 \\cdot \\frac{\\text{Cum. Loss}}{\\text{Remaining Exposure}}\\right)"}
+                {"\\text{MEV} = \\sum_{i=1}^{n} (\\Delta P_i \\cdot V_i) - \\sum_{i=1}^{n} G_i"}
               </TexBlock>
               <p className="text-text-secondary text-sm leading-relaxed">
-                This creates a <b className="text-crisis-red">self-reinforcing death spiral</b>:
-                runs erode asset value → signals worsen → dynamic{" "}
-                <Tex>{"\\lambda^{\\text{eff}}"}</Tex> escalates → more agents
-                withdraw → further losses. The transparent regime breaks this cycle
-                by anchoring beliefs before the loop can take hold.
-              </p>
-            </div>
-
-            <div className="mt-6 glass rounded-lg p-4 border border-amber-500/10">
-              <h4 className="text-sm font-bold text-amber-400 font-[family-name:var(--font-mono)] uppercase tracking-wider mb-3">
-                Conservation of Money
-              </h4>
-              <p className="text-text-secondary text-sm leading-relaxed">
-                Margin call shortfalls — when a bank cannot meet its variation margin
-                obligation — are tracked as <b className="text-white">systemic credit losses</b>{" "}
-                rather than being added to fire-sale volume. This ensures that
-                unfunded obligations are correctly accounted as a credit event, not
-                as phantom liquidation pressure that would violate conservation.
+                Where <Tex>{"\\Delta P_i"}</Tex> is the price delta exploited in
+                transaction <Tex>{"i"}</Tex>, <Tex>{"V_i"}</Tex> is the volume,
+                and <Tex>{"G_i"}</Tex> is the gas cost. The simulation tracks
+                total MEV extracted across all rounds.
               </p>
             </div>
           </GlassPanel>
         </FadeIn>
 
-        {/* ── D. CLIMATE ───────────────────────────────────────────── */}
+        {/* ── D. AMM SLIPPAGE ──────────────────────────────────────── */}
         <FadeIn delay={0.2}>
           <GlassPanel className="mb-12">
             <SectionHead
-              icon={CloudLightning}
-              label="Layer 4 — Climate"
-              title='Green Swan Transition Risk'
+              icon={ArrowDownUp}
+              label="Layer 4 — AMM Physics"
+              title="Constant-Product Slippage Model"
               color="red"
             />
 
             <p className="text-text-secondary leading-relaxed mb-4">
-              Models a sudden <b className="text-white">carbon tax</b> or regulatory shift.
-              Each bank has a <b className="text-white">carbon score</b>{" "}
-              <Tex>{"c_i \\in [0,1]"}</Tex> reflecting fossil-fuel exposure:
+              Models the price impact of trades on automated market makers using
+              the <b className="text-white">constant-product invariant</b>. For a
+              pool with reserves <Tex>{"(x, y)"}</Tex> and initial price{" "}
+              <Tex>{"P_0 = y/x"}</Tex>:
             </p>
 
             <div className="glass rounded-lg p-4 mb-4 text-sm">
               <div className="grid grid-cols-2 gap-2">
                 <div className="text-text-secondary">
-                  <span className="text-stability-green font-[family-name:var(--font-mono)]">US banks:</span>{" "}
-                  <Tex>{"c \\sim N(0.60, 0.12)"}</Tex>
+                  <span className="text-stability-green font-[family-name:var(--font-mono)]">Invariant:</span>{" "}
+                  <Tex>{"k = x \\cdot y = \\text{const}"}</Tex>
                 </div>
                 <div className="text-text-secondary">
-                  <span className="text-data-blue font-[family-name:var(--font-mono)]">EU banks:</span>{" "}
-                  <Tex>{"c \\sim N(0.30, 0.10)"}</Tex>
+                  <span className="text-data-blue font-[family-name:var(--font-mono)]">Price:</span>{" "}
+                  <Tex>{"P = y / x"}</Tex>
                 </div>
               </div>
             </div>
 
             <p className="text-text-secondary leading-relaxed mb-4">
-              The net capital shock for bank <Tex>{"i"}</Tex>:
+              For a swap of <Tex>{"\\Delta x"}</Tex> tokens in, the output and
+              price impact are:
             </p>
 
             <TexBlock>
-              {
-                "\\Delta e_i = -\\underbrace{0.20 \\cdot A_i \\cdot c_i \\cdot \\tau}_{\\text{Brown loss}} + \\underbrace{0.15 \\cdot A_i \\cdot (1-c_i) \\cdot s}_{\\text{Green gain}}"
-              }
+              {"\\Delta y = \\frac{y \\cdot \\Delta x}{x + \\Delta x}, \\quad \\text{Slippage} = \\frac{\\Delta x}{x + \\Delta x}"}
             </TexBlock>
 
             <p className="text-text-secondary leading-relaxed text-sm">
-              Where <Tex>{"\\tau"}</Tex> = carbon tax severity and{" "}
-              <Tex>{"s"}</Tex> = green subsidy. The net shock propagates through
-              the interbank network via the Eisenberg-Noe engine, demonstrating
-              that climate risk is <b className="text-crisis-red">systemic</b>:
-              even "green" EU banks can default when their brown US counterparties
-              fail.
+              The Rust-compiled AMM engine (<b className="text-white">encs_rust.AMMPool</b>)
+              computes slippage curves across the full trade-size spectrum in
+              sub-millisecond time, enabling real-time visualization of impermanent
+              loss and price impact.
             </p>
 
+            <div className="mt-6 glass rounded-lg p-4 border border-crisis-red/10">
+              <h4 className="text-sm font-bold text-crisis-red font-[family-name:var(--font-mono)] uppercase tracking-wider mb-3">
+                Impermanent Loss
+              </h4>
+              <p className="text-text-secondary text-sm leading-relaxed mb-3">
+                Liquidity providers suffer <b className="text-white">impermanent loss (IL)</b>{" "}
+                when the price ratio diverges from their entry point:
+              </p>
+              <TexBlock>
+                {"\\text{IL}(r) = \\frac{2\\sqrt{r}}{1 + r} - 1"}
+              </TexBlock>
+              <p className="text-text-secondary text-sm leading-relaxed">
+                Where <Tex>{"r = P_{\\text{current}} / P_{\\text{entry}}"}</Tex>. At
+                a 2× price move, IL ≈ 5.7%. At 5×, IL ≈ 25.5%. The simulation
+                visualizes IL curves alongside slippage to help LPs understand
+                the full cost of providing liquidity under attack conditions.
+              </p>
+            </div>
+
             <div className="mt-4 glass rounded-lg p-3 text-xs text-text-muted border border-crisis-red/10">
-              <b className="text-crisis-red">Greenwashing discount:</b> Top 30
-              banks reduce reported carbon scores by 10% — but it's not enough
-              to prevent cascade when the shock hits.
+              <b className="text-crisis-red">Concentrated Liquidity:</b> For
+              Uniswap V3-style pools, IL is amplified within the active tick
+              range. The simulation models this as a multiplier on the base IL
+              formula proportional to range width.
             </div>
           </GlassPanel>
         </FadeIn>
@@ -502,19 +471,19 @@ export default function Methodology() {
           <div className="text-xs text-text-muted space-y-1 font-[family-name:var(--font-mono)]">
             <p className="text-text-secondary font-semibold mb-2">References</p>
             <p>
-              Eisenberg, L. & Noe, T. (2001). "Systemic Risk in Financial
-              Systems." <i>Management Science</i>, 47(2).
+              Adams, H. et al. (2021). &ldquo;Uniswap v3 Core.&rdquo; Uniswap Labs Whitepaper.
             </p>
             <p>
-              Morris, S. & Shin, H.S. (1998). "Unique Equilibrium in a Model of
-              Self-Fulfilling Currency Attacks." <i>AER</i>, 88(3).
+              Daian, P. et al. (2020). &ldquo;Flash Boys 2.0: Frontrunning in Decentralized
+              Exchanges.&rdquo; <i>IEEE S&amp;P</i>.
             </p>
             <p>
-              Bolton, P. et al. (2020). "The Green Swan." BIS / Banque de France.
+              Qin, K. et al. (2021). &ldquo;Attacking the DeFi Ecosystem with Flash Loans
+              for Fun and Profit.&rdquo; <i>FC 2021</i>.
             </p>
             <p>
-              Greenwald, B. & Stein, J. (1991). "Transactional Risk, Market
-              Crashes, and the Role of Circuit Breakers." <i>Journal of Business</i>, 64(4).
+              Zhou, L. et al. (2021). &ldquo;High-Frequency Trading on Decentralized
+              On-Chain Exchanges.&rdquo; <i>IEEE S&amp;P</i>.
             </p>
           </div>
         </FadeIn>

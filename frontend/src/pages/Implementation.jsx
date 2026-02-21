@@ -1,39 +1,21 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useState, useEffect } from "react";
 import { motion } from "framer-motion";
-import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  Legend,
-  Cell,
-} from "recharts";
 import {
   Database,
   Network,
   Cpu,
-  ShieldAlert,
   Terminal,
   Layers,
   Code,
-  ArrowRight,
   Server,
   Activity,
   Zap,
+  Bot,
 } from "lucide-react";
 import ForceGraph3D from "react-force-graph-3d";
 import GlassPanel from "../components/GlassPanel";
+import { fetchTopology } from "../services/api";
 import katex from "katex";
-
-// ── Data Imports ─────────────────────────────────────────────────────────────
-import topologyData from "../data/topology_summary.json";
-import assetData from "../data/asset_distribution.json";
-import tierData from "../data/tier_breakdown.json";
-import heatmapData from "../data/liability_heatmap.json";
-import statsData from "../data/pipeline_stats.json";
 
 // ── LaTeX Helper ─────────────────────────────────────────────────────────────
 function Tex({ children, display = false }) {
@@ -87,135 +69,34 @@ function CodeSnippet({ code, lang = "python" }) {
   );
 }
 
-// ── Visualizations ──────────────────────────────────────────────────────────
-
-function AssetHistogram() {
-  const data = useMemo(() => {
-    const us = assetData.US;
-    const eu = assetData.EU;
-    
-    // Combine histograms (assuming same bin centers/edges for simplicity or aligning them)
-    // The generator produced separate bins. Let's just create a merged view based on indices if length matches
-    // or just map one. Since they are distribution bins, we'll plot them side-by-side.
-    // For simplicity, we assume the bins are roughly aligned or we just plot labels.
-    
-    return us.labels.map((label, i) => ({
-      label,
-      US: us.counts[i] || 0,
-      EU: eu.counts[i] || 0,
-    }));
-  }, []);
-
-  return (
-    <div className="h-[300px] w-full">
-      <ResponsiveContainer width="100%" height="100%">
-        <BarChart
-          data={data}
-          margin={{ top: 20, right: 30, left: 20, bottom: 5 }}
-        >
-          <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
-          <XAxis
-            dataKey="label"
-            tick={{ fill: "#888", fontSize: 10 }}
-            stroke="rgba(255,255,255,0.1)"
-            interval={2}
-            tickFormatter={(v) => {
-              // Convert $10^{x.y} to readable 10^x.y
-              const m = v.match(/\$?10\^\{?([^}]+)\}?\$?/);
-              return m ? `10^${m[1]}` : v;
-            }}
-          />
-          <YAxis
-            tick={{ fill: "#888", fontSize: 10 }}
-            stroke="rgba(255,255,255,0.1)"
-          />
-          <Tooltip
-            contentStyle={{ backgroundColor: "rgba(10,10,18,0.95)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 8, backdropFilter: "blur(8px)" }}
-            itemStyle={{ color: "#fff" }}
-            labelStyle={{ color: "#888" }}
-            labelFormatter={(v) => {
-              const m = v.match(/\$?10\^\{?([^}]+)\}?\$?/);
-              return m ? `10^${m[1]}` : v;
-            }}
-            cursor={{ fill: "rgba(255,255,255,0.05)" }}
-          />
-          <Legend />
-          <Bar dataKey="US" fill="#00e5ff" name="US Assets" radius={[2, 2, 0, 0]} />
-          <Bar dataKey="EU" fill="#7c4dff" name="EU Assets" radius={[2, 2, 0, 0]} />
-        </BarChart>
-      </ResponsiveContainer>
-    </div>
-  );
-}
-
-function LiabilityHeatmap() {
-  const { matrix, names, regions, raw_billions } = heatmapData;
-  const [hover, setHover] = useState(null);
-
-  // 20 banks
-  const size = matrix.length;
-  
-  return (
-    <div className="flex flex-col gap-4">
-      <div className="relative aspect-square w-full max-w-[500px] mx-auto bg-black/20 rounded-lg p-1 border border-white/10">
-        <div
-          className="grid gap-[1px]"
-          style={{
-            gridTemplateColumns: `repeat(${size}, 1fr)`,
-          }}
-        >
-          {matrix.map((row, i) =>
-            row.map((val, j) => {
-              // val is log10(exposure)
-              // Normalized color intensity 0–10 roughly (log scale)
-              const intensity = Math.min(val / 10, 1);
-              const isUS = regions[i] === "US";
-              // Blue for US->X, Purple for EU->X (Source based color) or simpler heatmap
-              // Let's use standard heatmap gradient: distinct color
-              const color = `rgba(255, 42, 109, ${intensity * 0.8 + 0.1})`; // Crisis Red base
-
-              return (
-                <div
-                  key={`${i}-${j}`}
-                  className="aspect-square w-full transition-all hover:scale-150 hover:z-10 hover:border hover:border-white relative"
-                  style={{ backgroundColor: color }}
-                  onMouseEnter={() => setHover({ i, j, val, raw: raw_billions[i][j] })}
-                  onMouseLeave={() => setHover(null)}
-                />
-              );
-            })
-          )}
-        </div>
-        
-        {/* Tooltip Overlay */}
-        {hover && (
-          <div className="absolute inset-x-0 bottom-full mb-2 p-3 bg-black/90 border border-white/20 rounded-lg text-xs z-50 pointer-events-none backdrop-blur-md">
-            <div className="flex justify-between font-bold text-white mb-1">
-              <span>{names[hover.i]}</span>
-              <span className="text-text-muted">→</span>
-              <span>{names[hover.j]}</span>
-            </div>
-            <div className="text-crisis-red font-mono">
-              €{hover.raw.toFixed(2)} Billion Exposure
-            </div>
-          </div>
-        )}
-      </div>
-      <div className="flex justify-between text-[10px] text-text-muted px-4">
-        <span>Top 20 Systemic Banks (Interbank Liabilities)</span>
-        <div className="flex items-center gap-2">
-          <span>Low</span>
-          <div className="w-16 h-2 bg-gradient-to-r from-crisis-red/10 to-crisis-red/90 rounded-full" />
-          <span>High</span>
-        </div>
-      </div>
-    </div>
-  );
+// ── Node risk coloring (matches NetworkGraph3D) ─────────────────────────────
+function riskColor(risk) {
+  if (risk >= 0.8) return "#cc0000";
+  if (risk >= 0.6) return "#ff2a6d";
+  if (risk >= 0.4) return "#ff8c00";
+  if (risk >= 0.2) return "#ffd700";
+  return "#00e676";
 }
 
 // ── Main Page Component ──────────────────────────────────────────────────────
 
 export default function Implementation() {
+  const [topology, setTopology] = useState(null);
+
+  useEffect(() => {
+    fetchTopology().then(setTopology).catch(() => {});
+  }, []);
+
+  const graphData = useMemo(() => {
+    if (!topology) return { nodes: [], links: [] };
+    const nodes = (topology.nodes || []).slice(0, 60);
+    const nodeIds = new Set(nodes.map((n) => n.id));
+    const links = (topology.edges || [])
+      .filter((e) => nodeIds.has(e.source) && nodeIds.has(e.target))
+      .map((e) => ({ source: e.source, target: e.target, value: e.weight }));
+    return { nodes, links };
+  }, [topology]);
+
   return (
     <div className="pt-24 pb-32 px-6 max-w-7xl mx-auto">
       {/* Header */}
@@ -233,13 +114,13 @@ export default function Implementation() {
         <h1 className="text-4xl md:text-5xl font-bold font-display leading-tight mb-6">
           High-performance <br />
           <span className="text-transparent bg-clip-text bg-gradient-to-r from-white to-white/50">
-            Contagion Engine
+            DeFi Simulation Engine
           </span>
         </h1>
         <p className="text-lg text-text-secondary leading-relaxed">
-          The ENCS platform ingests <strong>{statsData.matrix_shape[0]} banks</strong>, reconstructions 
-          global topology from fragmented regulatory filings, and runs 
-          stochastic simulation using a hybrid <strong>Python/Rust</strong> pipeline.
+          The Rust-eze platform ingests <strong>{topology?.node_count ?? "4,500+"} DeFi protocols</strong>,
+          maps cross-protocol dependency topology, and runs flash loan / AMM /
+          agentic attack simulations using a hybrid <strong>Python + Rust</strong> pipeline.
         </p>
       </motion.div>
 
@@ -247,83 +128,103 @@ export default function Implementation() {
       <section className="mb-24">
         <SectionHeader
           icon={Database}
-          title="Layer 1: Data Ingestion & Imputation"
-          subtitle="Trillion-scale balance sheet reconstruction from FFIEC (US) and EBA (EU) regulatory filings."
+          title="Layer 1: On-Chain Data Ingestion"
+          subtitle="Protocol metadata, TVL, and cross-chain dependency mapping from DeFiLlama, Dexposure, and Aave/Uniswap subgraphs."
         />
-        
+
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
           <GlassPanel className="space-y-6">
             <p className="text-text-secondary leading-relaxed">
-              We ingest raw filings from the <TechBadge>US FFIEC</TechBadge> Call Reports 
-              (031/041) and <TechBadge>EU EBA</TechBadge> Transparency Exercises. 
-              The system handles <strong>{statsData.total_assets_T} Trillion USD</strong> in 
-              total assets. Missing interbank data is imputed using a Gravity Model 
-              calibrated to BIS locational statistics.
+              We ingest protocol data from <TechBadge>DeFiLlama</TechBadge> TVL feeds,
+              <TechBadge>Dexposure</TechBadge> dependency graphs, and on-chain
+              subgraph queries for <TechBadge>Aave</TechBadge> and{" "}
+              <TechBadge>Uniswap</TechBadge>. The ETL pipeline extracts protocol
+              metadata, liquidity depth, cross-protocol composability edges, and
+              historical exploit events.
             </p>
 
             <h3 className="text-sm font-bold text-white mt-4 flex items-center gap-2">
               <Layers className="w-4 h-4 text-data-blue" />
-              FFIEC Schedule Extraction
+              ETL Pipeline Sources
             </h3>
             <p className="text-sm text-text-secondary mb-2">
-              The ETL pipeline parses <strong>6 distinct FFIEC schedules</strong> with
-              RCFD/RCON coalescing (consolidated vs. domestic-only), extracting:
+              The data pipeline processes multiple on-chain and off-chain sources:
             </p>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] font-mono text-text-muted">
               <div className="p-2 bg-white/5 rounded border border-white/5">
-                <span className="text-data-blue">RC</span> — Balance Sheet
+                <span className="text-data-blue">Aave</span> — Borrows, Supplies, Flash Loans
               </div>
               <div className="p-2 bg-white/5 rounded border border-white/5">
-                <span className="text-data-blue">RCE</span> — Deposits
+                <span className="text-data-blue">Uniswap</span> — Swaps, Mints, Burns
               </div>
               <div className="p-2 bg-white/5 rounded border border-white/5">
-                <span className="text-data-blue">RCD</span> — Trading Assets
+                <span className="text-data-blue">DeFiLlama</span> — TVL, Stablecoins
               </div>
               <div className="p-2 bg-white/5 rounded border border-white/5">
-                <span className="text-data-blue">RCL</span> — Derivatives
+                <span className="text-data-blue">Dexposure</span> — Protocol Dependencies
               </div>
               <div className="p-2 bg-white/5 rounded border border-white/5">
-                <span className="text-data-blue">RCO</span> — Off-Balance Sheet
+                <span className="text-data-blue">Subgraphs</span> — Liquidations, Repays
               </div>
               <div className="p-2 bg-white/5 rounded border border-white/5">
-                <span className="text-data-blue">POR</span> — Bank Metadata
+                <span className="text-data-blue">Foundry</span> — Smart Contract Testing
               </div>
             </div>
-            
+
             <div className="grid grid-cols-2 gap-4">
               <div className="p-4 rounded-lg bg-white/5 border border-white/10">
-                <div className="text-xs text-text-muted mb-1">Total Assets</div>
+                <div className="text-xs text-text-muted mb-1">Protocols Mapped</div>
                 <div className="text-2xl font-mono text-stability-green">
-                  ${statsData.total_assets_T}T
+                  {topology?.node_count ?? "4,500+"}
                 </div>
               </div>
               <div className="p-4 rounded-lg bg-white/5 border border-white/10">
-                <div className="text-xs text-text-muted mb-1">Data Points</div>
+                <div className="text-xs text-text-muted mb-1">Dependency Edges</div>
                 <div className="text-2xl font-mono text-data-blue">
-                  {statsData.total_banks} Banks
+                  {topology?.edge_count ?? "15,000+"}
                 </div>
               </div>
             </div>
 
             <h3 className="text-sm font-bold text-white mt-4 flex items-center gap-2">
               <Code className="w-4 h-4 text-stability-green" />
-              Sparse Matrix Construction
+              Checkpoint-Based ETL
             </h3>
             <p className="text-sm text-text-secondary">
-              Due to the <Tex>O(N^2)</Tex> nature of financial networks, we use 
-              <code>scipy.sparse.csr_matrix</code> for memory-efficient storage 
-              of the <strong>{statsData.matrix_nnz.toLocaleString()}</strong> interbank edges.
+              The ingestion pipeline uses incremental checkpointing with block-number
+              cursors to avoid re-processing historical data. Each source produces
+              Parquet files partitioned by protocol and event type, enabling efficient
+              downstream analytics.
             </p>
           </GlassPanel>
 
-          <GlassPanel title="Asset Size Distribution (Log scale)">
-             <div className="px-2 pt-4">
-                <AssetHistogram />
-             </div>
-             <p className="text-xs text-center text-text-muted mt-2">
-               Heavy-tailed distribution: Systemic risk is concentrated in the top 1%. 
-               (Log10 Assets)
-             </p>
+          <GlassPanel title="Protocol Category Distribution">
+            <div className="px-2 pt-4 space-y-3">
+              {[
+                { name: "Trading & Exchanges", pct: 35, color: "#00e5ff" },
+                { name: "Lending & Borrowing", pct: 25, color: "#7c4dff" },
+                { name: "Bridges & Cross-Chain", pct: 15, color: "#ff2a6d" },
+                { name: "Stablecoins & Payments", pct: 12, color: "#ffd700" },
+                { name: "Derivatives & Options", pct: 8, color: "#00e676" },
+                { name: "Other", pct: 5, color: "#888" },
+              ].map((cat) => (
+                <div key={cat.name} className="space-y-1">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-text-secondary">{cat.name}</span>
+                    <span className="text-text-muted font-mono">{cat.pct}%</span>
+                  </div>
+                  <div className="h-2 w-full bg-white/5 rounded-full overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all"
+                      style={{ width: `${cat.pct}%`, backgroundColor: cat.color }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <p className="text-xs text-center text-text-muted mt-4">
+              Distribution of 4,500+ DeFi protocols by category
+            </p>
           </GlassPanel>
         </div>
       </section>
@@ -332,102 +233,99 @@ export default function Implementation() {
       <section className="mb-24">
         <SectionHeader
           icon={Network}
-          title="Layer 2: Network Topology Reconstruction"
-          subtitle="Inferring hidden interbank liabilities using Gravity Models and RAS balancing."
+          title="Layer 2: DeFi Topology Graph"
+          subtitle="Cross-protocol dependency mapping with GNN-based risk scoring."
         />
-        
+
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
           <div className="order-2 lg:order-1 h-[400px] rounded-2xl overflow-hidden border border-white/10 relative group">
-             {/* Simple visualization of the network if 3D graph is too heavy, but user asked for it */}
-             <div className="absolute inset-0 bg-black">
+            <div className="absolute inset-0 bg-black">
+              {graphData.nodes.length > 0 && (
                 <ForceGraph3D
-                  graphData={{
-                    nodes: topologyData.nodes,
-                    links: topologyData.edges.map(e => ({ source: e.source, target: e.target, value: e.weight }))
-                  }}
+                  graphData={graphData}
                   nodeLabel="name"
-                  nodeColor={node => node.region === "US" ? "#00e5ff" : "#7c4dff"}
-                  nodeVal={node => Math.log10(node.total_assets + 1) * 2}
-                  linkColor={() => "rgba(255,255,255,0.1)"}
+                  nodeColor={(node) => riskColor(node.gnn_risk_score ?? node.risk_score ?? 0.3)}
+                  nodeVal={(node) => ((node.gnn_risk_score ?? node.risk_score ?? 0.3) * 3 + 0.6)}
+                  linkColor={() => "rgba(255,255,255,0.08)"}
                   backgroundColor="#000000"
                   showNavInfo={false}
-                  width={600} // Approximate, container will clip
                 />
-             </div>
-             <div className="absolute bottom-4 left-4 bg-black/80 p-2 rounded text-xs text-white backdrop-blur">
-                Interactive Force-Directed Graph (Top 60 Nodes)
-             </div>
+              )}
+            </div>
+            <div className="absolute bottom-4 left-4 bg-black/80 p-2 rounded text-xs text-white backdrop-blur">
+              Interactive DeFi Protocol Graph (Top 60 Nodes by Risk)
+            </div>
           </div>
 
           <GlassPanel className="order-1 lg:order-2 space-y-6">
-            <h3 className="text-lg font-bold text-white">Tiered Core-Periphery Gravity Model</h3>
+            <h3 className="text-lg font-bold text-white">GNN Risk-Scored Protocol Graph</h3>
             <p className="text-text-secondary text-sm leading-relaxed">
-              Interbank liabilities <Tex>L_&#123;ij&#125;</Tex> are unknown. We estimate them
-              using a <strong>tiered core-periphery gravity model</strong>:{" "}
-              <strong className="text-stability-green">“Super-Core”</strong> nodes (Top 30 by
-              total assets) are fully connected to each other, while{" "}
-              <strong className="text-neon-purple">“Periphery”</strong> banks only lend
-              upstream to the Core. Bilateral exposures are fitted via{" "}
-              <strong>minimum cross-entropy</strong> (KL-divergence) — finding the matrix 
-              closest to a gravity-model prior while satisfying balance sheet constraints.
-              Unlike maximum entropy (which dangerously spreads risk uniformly), this 
-              preserves realistic concentration in systemically important nodes:
+              The DeFi topology is constructed from <strong>Dexposure</strong> dependency
+              data, where edges represent composability relationships between protocols
+              (e.g., a lending protocol using a DEX for liquidations). Each node is
+              enriched with a <strong className="text-stability-green">GNN risk score</strong>{" "}
+              computed by the PNA model from Layer 2 of the methodology.
+            </p>
+            <p className="text-text-secondary text-sm leading-relaxed">
+              Node categories include Trading &amp; Exchanges, Lending, Bridges,
+              Stablecoins, and Derivatives. The graph reveals structural vulnerabilities:
+              protocols with high centrality and many dependents pose systemic
+              contagion risk if exploited.
             </p>
             <div className="p-4 bg-black/30 rounded-lg border border-white/5 my-4">
-               <Tex display>
-                 L_&#123;ij&#125; \propto \frac&#123;A_i \times L_j&#125;&#123;e^&#123;\beta \cdot dist(i,j)&#125;&#125;
-               </Tex>
-               <div className="mt-4 border-t border-white/10 pt-4">
-                 <Tex display>
-                    \sum_j L_&#123;ij&#125; = \text&#123;Total Liabs&#125;_i, \quad \sum_i L_&#123;ij&#125; = \text&#123;Total Assets&#125;_j
-                 </Tex>
-               </div>
+              <Tex display>
+                {"\\text{Risk}_{\\text{GNN}}(v) = \\sigma\\Big(W \\cdot \\text{AGG}_{\\mathcal{N}(v)} \\mathbf{h}^{(L)}\\Big) \\in [0, 1]"}
+              </Tex>
             </div>
             <p className="text-text-secondary text-sm">
-              We iterate using the <strong>Sinkhorn-Knopp (RAS)</strong> algorithm to converge 
-              the matrix marginals to reported regulatory totals.
+              Nodes are colored by GNN risk score: <span className="text-[#00e676]">green</span>{" "}
+              (low risk) → <span className="text-[#ffd700]">yellow</span> →{" "}
+              <span className="text-[#ff8c00]">orange</span> →{" "}
+              <span className="text-[#ff2a6d]">red</span> →{" "}
+              <span className="text-[#cc0000]">deep red</span> (critical risk).
             </p>
             <div className="flex gap-4 text-xs font-mono text-text-muted mt-2">
-               <div className="flex items-center gap-1">
-                 <div className="w-2 h-2 rounded-full bg-[#00e5ff]" />
-                 US Banks (Cyan)
-               </div>
-               <div className="flex items-center gap-1">
-                 <div className="w-2 h-2 rounded-full bg-[#7c4dff]" />
-                 EU Banks (Purple)
-               </div>
+              <div className="flex items-center gap-1">
+                <div className="w-2 h-2 rounded-full bg-[#00e676]" />
+                Low Risk (&lt;0.2)
+              </div>
+              <div className="flex items-center gap-1">
+                <div className="w-2 h-2 rounded-full bg-[#ff8c00]" />
+                Medium (0.4–0.6)
+              </div>
+              <div className="flex items-center gap-1">
+                <div className="w-2 h-2 rounded-full bg-[#cc0000]" />
+                Critical (&gt;0.8)
+              </div>
             </div>
           </GlassPanel>
         </div>
 
-        {/* Topology Transformation */}
+        {/* Topology Details */}
         <div className="mt-8">
           <GlassPanel className="space-y-6">
             <h3 className="text-lg font-bold text-white flex items-center gap-2">
               <Activity className="w-5 h-5 text-neon-purple" />
-              Topology Transformation
+              Protocol Interconnections
             </h3>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div className="p-4 bg-white/5 rounded-lg border border-white/10">
-                <h4 className="font-mono text-sm text-data-blue mb-2">CCP Hub-and-Spoke (Skin-in-the-Game)</h4>
+                <h4 className="font-mono text-sm text-data-blue mb-2">Composability Edges</h4>
                 <p className="text-sm text-text-secondary leading-relaxed">
-                  The engine can dynamically convert bilateral interbank networks
-                  into a <strong className="text-white">Central Counterparty (CCP)</strong>{" "}
-                  configuration. The CCP Default Fund is funded by{" "}
-                  <strong className="text-white">pro-rata deductions</strong> from each
-                  member bank&rsquo;s equity — ensuring conservation of money rather
-                  than conjuring capital from thin air.
+                  When Protocol A integrates Protocol B (e.g., using its oracle or
+                  liquidity pool), a directed dependency edge is created. If Protocol B
+                  is exploited, all protocols downstream in the dependency graph are
+                  at risk — creating <strong className="text-crisis-red">contagion channels</strong>.
                 </p>
               </div>
               <div className="p-4 bg-white/5 rounded-lg border border-white/10">
-                <h4 className="font-mono text-sm text-crisis-red mb-2">Derivatives Risk Weighting</h4>
+                <h4 className="font-mono text-sm text-crisis-red mb-2">Contagion Potential</h4>
                 <p className="text-sm text-text-secondary leading-relaxed">
-                  Banks with high derivatives exposure (notional &gt; balance-sheet
-                  threshold) receive a{" "}
-                  <strong className="text-crisis-red">1.5× risk weight multiplier</strong>{" "}
-                  during graph construction, reflecting the amplified contagion
-                  channel that off-balance-sheet instruments create.
+                  Each edge carries a <strong className="text-white">contagion_potential</strong>{" "}
+                  weight derived from the TVL at stake and the tightness of integration.
+                  High contagion potential edges are highlighted in the 3D graph and
+                  factor into the GNN risk score computation.
                 </p>
               </div>
             </div>
@@ -435,235 +333,201 @@ export default function Implementation() {
         </div>
       </section>
 
-      {/* Layer 3: Risk Engine */}
+      {/* Layer 3: Simulation Engine */}
       <section className="mb-24">
         <SectionHeader
           icon={Cpu}
           title="Layer 3: Simulation Engine (Rust + Python)"
-          subtitle="Hybrid runtime for Eisenberg-Noe contagion and Morris-Shin game theory."
+          subtitle="Hybrid runtime for Flash Loan simulation, AMM slippage, and agentic AI attacks."
         />
 
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-8">
-           {/* Column 1: Math & Code */}
-           <div className="xl:col-span-2 space-y-8">
-              <GlassPanel>
-                 <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
-                    <Server className="w-5 h-5 text-crisis-red" />
-                    Rust FFI Integration
-                 </h3>
-                 <p className="text-text-secondary mb-4">
-                    To handle <strong>{statsData.total_banks} banks</strong> with MC simulations, 
-                    the core clearing logic is offloaded to Rust via <TechBadge>PyO3</TechBadge>.
-                 </p>
-                 <CodeSnippet code={`# backend/simulation_engine.py
-if RUST_AVAILABLE:
-    print("Delegating to Rust core...")
-    results = encs_rust.run_full_simulation(
-        W.astype(np.float64),
-        external_assets,
-        liabilities,
-        ...
-    )`} />
-                 <p className="text-text-secondary mt-4">
-                    The Rust engine implements vectorised Eisenberg-Noe clearing:
-                 </p>
-                 <div className="py-4 overflow-x-auto">
-                    <Tex display>
-                       p^* = \min(L, \max(0, e + \Pi^T p^*))
-                    </Tex>
-                 </div>
-                 <p className="text-xs text-text-muted text-center">
-                    Where <Tex>p^*</Tex> is the payment vector, <Tex>\Pi</Tex> is the relative liability matrix.
-                 </p>
+          <div className="xl:col-span-2 space-y-8">
+            <GlassPanel>
+              <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
+                <Server className="w-5 h-5 text-crisis-red" />
+                Rust FFI — AMM Pool Engine
+              </h3>
+              <p className="text-text-secondary mb-4">
+                The core AMM constant-product simulation is offloaded to Rust via{" "}
+                <TechBadge>PyO3</TechBadge> for sub-millisecond slippage curve computation.
+              </p>
+              <CodeSnippet code={`# backend/api.py — Rust AMM integration
+from encs_rust import AMMPool
 
-                 <div className="mt-6 p-4 bg-white/5 rounded-lg border border-white/10">
-                    <h4 className="font-mono text-sm text-crisis-red mb-2">Exponential Fire-Sale Price Impact</h4>
-                    <p className="text-sm text-text-secondary mb-3">
-                       At each intraday step, the global asset price decays exponentially 
-                       with the volume of liquidated assets:
-                    </p>
-                    <div className="py-2 overflow-x-auto">
-                       <Tex display>
-                          P_&#123;t+1&#125; = P_t \cdot e^&#123;-\alpha \cdot V_t / 10^&#123;12&#125;&#125;
-                       </Tex>
+pool = AMMPool(
+    reserve_a=pool_liquidity / pool_price,
+    reserve_b=pool_liquidity,
+)
+curve = pool.slippage_curve(steps=200)
+
+# Returns: [(trade_fraction, slippage_pct), ...]`} />
+              <p className="text-text-secondary mt-4">
+                The Rust engine computes the complete slippage curve:
+              </p>
+              <div className="py-4 overflow-x-auto">
+                <Tex display>
+                  {"S(\\Delta x) = \\frac{\\Delta x}{x + \\Delta x}, \\quad \\Delta y = \\frac{y \\cdot \\Delta x}{x + \\Delta x}"}
+                </Tex>
+              </div>
+              <p className="text-xs text-text-muted text-center">
+                Where <Tex>{"x, y"}</Tex> are pool reserves and <Tex>{"k = x \\cdot y"}</Tex> is
+                the constant product.
+              </p>
+
+              <div className="mt-6 p-4 bg-white/5 rounded-lg border border-white/10">
+                <h4 className="font-mono text-sm text-crisis-red mb-2">Flash Loan Impact Simulation</h4>
+                <p className="text-sm text-text-secondary mb-3">
+                  The engine simulates a flash loan of configurable volume hitting the
+                  AMM pool. It calculates max slippage, mean slippage across the curve,
+                  whether liquidation thresholds are breached, and total gas cost:
+                </p>
+                <div className="py-2 overflow-x-auto">
+                  <Tex display>
+                    {"\\text{max\\_slippage} = S(V_{\\text{FL}} / P_{\\text{pool}})"}
+                  </Tex>
+                </div>
+                <p className="text-xs text-text-muted mt-2">
+                  Where <Tex>{"V_{\\text{FL}}"}</Tex> is the flash loan volume and{" "}
+                  <Tex>{"P_{\\text{pool}}"}</Tex> is the initial pool price.
+                </p>
+              </div>
+            </GlassPanel>
+
+            {/* Agentic AI Section */}
+            <GlassPanel>
+              <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
+                <Bot className="w-5 h-5 text-neon-purple" />
+                Layer 4: Agentic AI Attacker
+              </h3>
+              <p className="text-text-secondary mb-4">
+                An LLM-driven agent autonomously discovers and executes multi-step
+                DeFi exploits. The agent receives the current pool state, oracle
+                conditions, and protocol parameters, then reasons about optimal
+                attack strategies across multiple rounds.
+              </p>
+
+              <div className="p-4 bg-white/5 rounded-lg border border-white/10 mb-4">
+                <h4 className="font-mono text-sm text-neon-purple mb-2">Multi-Round Attack Loop</h4>
+                <p className="text-sm text-text-secondary mb-2">
+                  Each round produces a structured action with profit, gas cost, and
+                  natural-language reasoning:
+                </p>
+                <CodeSnippet code={`# backend/agentic_attacker.py
+for round_num in range(llm_rounds):
+    action = llm.generate_attack(
+        pool_state=current_state,
+        oracle_lag=oracle_lag_ms,
+        history=previous_actions,
+    )
+    # Execute simulated attack
+    result = simulate_action(action, pool)
+    profit += result.extracted_value - result.gas_cost`} />
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                <div className="p-4 bg-white/5 rounded border border-white/10">
+                  <h4 className="font-mono text-sm text-crisis-red mb-2">Attack Vectors</h4>
+                  <ul className="text-sm text-text-secondary space-y-1">
+                    <li>• Flash loan pool drains</li>
+                    <li>• Oracle manipulation / front-running</li>
+                    <li>• Sandwich attacks (MEV)</li>
+                    <li>• Cross-protocol composability exploits</li>
+                  </ul>
+                </div>
+                <div className="p-4 bg-white/5 rounded border border-white/10">
+                  <h4 className="font-mono text-sm text-stability-green mb-2">Defensive Insights</h4>
+                  <ul className="text-sm text-text-secondary space-y-1">
+                    <li>• Identifies vulnerable oracle configurations</li>
+                    <li>• Quantifies minimum liquidity for safety</li>
+                    <li>• Tests circuit breaker effectiveness</li>
+                    <li>• Reveals cross-protocol contagion paths</li>
+                  </ul>
+                </div>
+              </div>
+            </GlassPanel>
+
+            {/* Simulation Pipeline */}
+            <GlassPanel>
+              <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
+                <Activity className="w-5 h-5 text-data-blue" />
+                Concurrent Simulation Pipeline
+              </h3>
+              <p className="text-text-secondary mb-4">
+                The backend uses <TechBadge>asyncio</TechBadge> with configurable worker
+                count to parallelize flash loan simulations across multiple pool
+                configurations. Results are aggregated into slippage curves, breach
+                counts, and liquidation metrics.
+              </p>
+              <div className="grid grid-cols-3 gap-3 mb-4">
+                <div className="p-3 bg-white/5 rounded-lg border border-white/10 text-center">
+                  <div className="text-stability-green font-mono text-lg">Rust</div>
+                  <div className="text-xs text-text-muted mt-1">AMM Engine</div>
+                  <div className="text-[10px] text-text-muted">PyO3 FFI, &lt;1ms per curve</div>
+                </div>
+                <div className="p-3 bg-white/5 rounded-lg border border-white/10 text-center">
+                  <div className="text-data-blue font-mono text-lg">Python</div>
+                  <div className="text-xs text-text-muted mt-1">FastAPI</div>
+                  <div className="text-[10px] text-text-muted">Async orchestration</div>
+                </div>
+                <div className="p-3 bg-white/5 rounded-lg border border-white/10 text-center">
+                  <div className="text-neon-purple font-mono text-lg">LLM</div>
+                  <div className="text-xs text-text-muted mt-1">Agentic Attacker</div>
+                  <div className="text-[10px] text-text-muted">Multi-round reasoning</div>
+                </div>
+              </div>
+              <p className="text-sm text-text-secondary">
+                The simulation produces: slippage curves (200 data points), max/mean
+                slippage, total breaches, liquidation status, time-to-drain estimates,
+                gas costs, and (if enabled) LLM attacker action logs.
+              </p>
+            </GlassPanel>
+          </div>
+
+          {/* Column 2: Protocol Risk Overview */}
+          <div className="xl:col-span-1">
+            <GlassPanel title="Protocol Risk Tiers" className="h-full">
+              <p className="text-xs text-text-secondary mb-6">
+                DeFi protocols classified by GNN risk score into tiers.
+                Higher-tier protocols have greater contagion potential.
+              </p>
+              <div className="space-y-4">
+                {[
+                  { tier: "Critical", range: "≥ 0.8", color: "#cc0000", desc: "High interconnectedness, exploit history" },
+                  { tier: "High", range: "0.6–0.8", color: "#ff2a6d", desc: "Significant dependency exposure" },
+                  { tier: "Medium", range: "0.4–0.6", color: "#ff8c00", desc: "Moderate composability risk" },
+                  { tier: "Low", range: "0.2–0.4", color: "#ffd700", desc: "Limited cross-protocol exposure" },
+                  { tier: "Minimal", range: "< 0.2", color: "#00e676", desc: "Isolated or well-audited" },
+                ].map((t) => (
+                  <div key={t.tier} className="p-3 rounded-lg bg-white/5 border border-white/10">
+                    <div className="flex items-center justify-between mb-1">
+                      <div className="flex items-center gap-2">
+                        <div className="w-3 h-3 rounded-full" style={{ backgroundColor: t.color }} />
+                        <span className="text-sm font-bold text-white">{t.tier}</span>
+                      </div>
+                      <span className="text-xs font-mono text-text-muted">{t.range}</span>
                     </div>
-                    <p className="text-xs text-text-muted mt-2">
-                       Where <Tex>V_t</Tex> is total withdrawn + margin-shortfall volume at step{" "}
-                       <Tex>t</Tex>, and <Tex>\alpha</Tex> controls fire-sale severity.
-                       This non-linear price impact creates cliff-edge dynamics where small 
-                       additional liquidations can trigger outsized price drops.
-                    </p>
-                 </div>
-
-                 <div className="mt-6 p-4 bg-amber-500/5 rounded-lg border border-amber-500/20">
-                    <h4 className="font-mono text-sm text-amber-400 mb-2">Circuit Breaker (Trading Halt)</h4>
-                    <p className="text-sm text-text-secondary mb-3">
-                       When the global asset price drops below a configurable threshold{" "}
-                       <Tex>{"\\delta_{\\text{CB}}"}</Tex>, the engine triggers a <strong className="text-amber-400">hard halt</strong>:
-                       all liquidations, margin calls, and fire-sale volume are frozen for
-                       the remaining intraday steps.
-                    </p>
-                    <pre className="bg-void/60 p-3 rounded text-xs text-text-secondary overflow-x-auto font-mono">
-{`# Circuit Breaker check (runs at top of each step)
-cb_floor = 1.0 - circuit_breaker_threshold
-if asset_price <= cb_floor:
-    # HALT — no new withdrawals, price frozen
-    cb_triggered = True
-    continue`}
-                    </pre>
-                    <p className="text-xs text-text-muted mt-2">
-                       Implemented identically in both the Rust core and the Python fallback.
-                       When triggered, timeline data flatlines — making the halt clearly
-                       visible in the dashboard visualization.
-                    </p>
-                 </div>
-              </GlassPanel>
-
-              {/* Game Theory Section */}
-              <GlassPanel>
-                 <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
-                    <Zap className="w-5 h-5 text-amber-warn" />
-                    Layer 4: Networked Bayesian Coordination Game
-                 </h3>
-                 <p className="text-text-secondary mb-4">
-                    Beyond mechanical default, we model <strong>Panic Runs</strong> using
-                    a per-edge extension of Morris &amp; Shin (1998) Global Games. Conceptually, an{" "}
-                    <strong>EdgeStrategicAgent</strong> governs every directed
-                    interbank exposure — each independently deciding whether to roll over
-                    or withdraw based on Bayesian posteriors about the borrower.
-                    (Implementation is fully vectorized in NumPy for massively parallel execution).
-                 </p>
-
-                 <div className="p-4 bg-white/5 rounded-lg border border-white/10 mb-4">
-                    <h4 className="font-mono text-sm text-neon-purple mb-2">Dynamic Risk Aversion</h4>
-                    <p className="text-sm text-text-secondary mb-2">
-                       Risk aversion scales with equity depletion during the crisis:
-                    </p>
-                    <div className="py-2 overflow-x-auto">
-                       <Tex display>
-                          \lambda^\text&#123;eff&#125;_i = \lambda_\text&#123;base&#125; \cdot (1 + 2 \cdot \text&#123;equity\_loss\_ratio&#125;_i)
-                       </Tex>
-                    </div>
-                    <p className="text-xs text-text-muted">
-                       A bank that has lost 50% of equity doubles its effective risk
-                       aversion — capturing the empirical observation that distressed
-                       institutions become increasingly prone to hoarding.
-                    </p>
-                 </div>
-
-                 <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                    <div className="p-4 bg-white/5 rounded border border-white/10">
-                       <h4 className="font-mono text-sm text-amber-warn mb-2">Scenario A: Opaque</h4>
-                       <p className="text-xs text-text-secondary mb-2">
-                          Noisy public signal (<Tex>\alpha \approx 0</Tex>).
-                       </p>
-                       <p className="text-sm">
-                          Edge-agents rely on private signals. Coordination failure leads to
-                          <strong> precautionary runs</strong> even on solvent counterparties.
-                       </p>
-                    </div>
-                    <div className="p-4 bg-white/5 rounded border border-white/10">
-                       <h4 className="font-mono text-sm text-stability-green mb-2">Scenario B: Transparent</h4>
-                       <p className="text-xs text-text-secondary mb-2">
-                          High precision signal (<Tex>\alpha \to \infty</Tex>).
-                       </p>
-                       <p className="text-sm">
-                          AI-driven transparency anchors expectations.
-                          <strong> Run rate drops</strong> as edge-agents coordinate on fundamentals.
-                       </p>
-                    </div>
-                 </div>
-
-                 <div className="mt-4 p-4 bg-white/5 rounded-lg border border-white/10">
-                    <h4 className="font-mono text-sm text-crisis-red mb-2">Conservation of Money</h4>
-                    <p className="text-sm text-text-secondary">
-                       Margin call shortfalls are tracked as{" "}
-                       <strong>systemic credit losses</strong> (a separate accounting line)
-                       rather than being added to fire-sale volume. This prevents phantom
-                       liquidation pressure from violating money conservation.
-                    </p>
-                 </div>
-              </GlassPanel>
-
-              {/* MC Regime & Sensitivity */}
-              <GlassPanel>
-                 <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
-                    <Activity className="w-5 h-5 text-data-blue" />
-                    Monte Carlo Training Regimes
-                 </h3>
-                  <p className="text-text-secondary mb-4">
-                    The GNN dataset is generated from <strong>500 MC runs</strong> across a
-                    balanced 3-regime distribution, ensuring the model sees enough stress
-                    events to learn contagion dynamics. Labels are aggregated into a
-                    <strong> risk-frequency regression target</strong> (share of default or
-                    distressed banks) rather than a binary class.
-                  </p>
-                  <p className="text-sm text-text-secondary mb-4">
-                    The PNAConv model consumes <strong>13 node features</strong> (7 balance
-                    sheet + 6 topology enrichments), applies z-score normalization, and
-                    uses <strong>NeighborLoader</strong> minibatching for scalable training.
-                  </p>
-                 <div className="grid grid-cols-3 gap-3 mb-4">
-                    <div className="p-3 bg-white/5 rounded-lg border border-white/10 text-center">
-                       <div className="text-stability-green font-mono text-lg">33%</div>
-                       <div className="text-xs text-text-muted mt-1">Calm</div>
-                       <div className="text-[10px] text-text-muted">Small triggers, tiny severity</div>
-                    </div>
-                    <div className="p-3 bg-white/5 rounded-lg border border-white/10 text-center">
-                       <div className="text-amber-warn font-mono text-lg">33%</div>
-                       <div className="text-xs text-text-muted mt-1">Moderate</div>
-                       <div className="text-[10px] text-text-muted">Mid triggers + margins</div>
-                    </div>
-                    <div className="p-3 bg-white/5 rounded-lg border border-white/10 text-center">
-                       <div className="text-crisis-red font-mono text-lg">34%</div>
-                       <div className="text-xs text-text-muted mt-1">Stressed</div>
-                       <div className="text-[10px] text-text-muted">Top-30 triggers, full cascade</div>
-                    </div>
-                 </div>
-                 <p className="text-sm text-text-secondary">
-                    Each regime selects trigger banks from different pools 
-                    (periphery / mid-tier / super-core) with regime-specific severity,
-                    noise, panic thresholds, and margin sensitivity ranges.
-                 </p>
-
-                 <div className="mt-4 p-3 glass rounded-lg border border-neon-purple/10">
-                    <h4 className="font-mono text-xs text-neon-purple uppercase tracking-wider mb-2">Sensitivity Sweep</h4>
-                    <p className="text-xs text-text-secondary">
-                       The A/B test (Opaque vs Transparent) is automatically re-run across a 
-                       sweep of true solvency values{" "}
-                       <Tex>\theta \in \&#123;-0.05, 0.00, \ldots, 0.30\&#125;</Tex>{" "}
-                       to demonstrate that the AI transparency advantage is robust across 
-                       fundamentals — not an artefact of a single calibration point.
-                    </p>
-                 </div>
-              </GlassPanel>
-           </div>
-
-           {/* Column 2: Heatmap */}
-           <div className="xl:col-span-1">
-              <GlassPanel title="Liability Concentration Heatmap" className="h-full">
-                 <p className="text-xs text-text-secondary mb-6">
-                    Top 20 banks by interbank obligations. Bright red nodes indicate 
-                    systemically dangerous "Super-Spreaders".
-                 </p>
-                 <LiabilityHeatmap />
-              </GlassPanel>
-           </div>
+                    <p className="text-xs text-text-muted">{t.desc}</p>
+                  </div>
+                ))}
+              </div>
+            </GlassPanel>
+          </div>
         </div>
       </section>
 
       {/* Footer / Stats */}
       <div className="border-t border-white/10 pt-16 mt-16 text-center">
-         <div className="inline-flex items-center gap-2 text-text-muted mb-4">
-            <Code className="w-4 h-4" />
-            <span className="text-sm font-mono">
-               Engine Build: {statsData.total_banks} Nodes / {statsData.matrix_nnz} Edges
-            </span>
-         </div>
-         <p className="text-text-secondary max-w-2xl mx-auto">
-            Built for the 2026 Datathon. <br/>
-            Stack: React (Vite) • Python (FastAPI) • Rust (PyO3) • PyTorch (GNN)
-         </p>
+        <div className="inline-flex items-center gap-2 text-text-muted mb-4">
+          <Code className="w-4 h-4" />
+          <span className="text-sm font-mono">
+            Engine Build: {topology?.node_count ?? "4,500+"} Protocols / {topology?.edge_count ?? "15,000+"} Edges
+          </span>
+        </div>
+        <p className="text-text-secondary max-w-2xl mx-auto">
+          Rust-eze DeFi Risk &amp; Liquidity Simulation Lab <br />
+          Stack: React (Vite) &bull; Python (FastAPI) &bull; Rust (PyO3) &bull; PyTorch (GNN)
+        </p>
       </div>
     </div>
   );
