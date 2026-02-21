@@ -71,6 +71,7 @@ contract IdentityRegistry is AccessControl {
         return hasRole(RETAIL_ROLE, account)
             || hasRole(WHALE_ROLE, account)
             || hasRole(LIQUIDATOR_ROLE, account)
+            || hasRole(AUDITOR_ROLE, account)
             || hasRole(INSTITUTIONAL_LENDER_ROLE, account)
             || hasRole(BORROWER_ROLE, account)
             || hasRole(ARBITRAGEUR_ROLE, account);

@@ -116,11 +116,13 @@ class SimulationResponse(BaseModel):
     total_liquidated: int
     time_to_drain: float
     total_gas: int
+    impermanent_loss_pct: float
     layer1_seconds: float
     layer2_seconds: float
     slippage_curve: list[SlippageCurve]
     liquidation_triggered: bool
     llm_attacker_results: list[dict[str, Any]] | None = None
+    anomalies: list[dict[str, Any]] = []
 
     # ── fraud detection results ───────────────────────────────────────
     fraud_summary: dict[str, Any] | None = None
@@ -359,6 +361,7 @@ async def simulate(req: SimulationRequest):
         total_liquidated=int(metrics.get("total_liquidated", 0)),
         time_to_drain=metrics.get("time_to_drain", 0.0),
         total_gas=int(metrics.get("total_gas", 0)),
+        impermanent_loss_pct=metrics.get("impermanent_loss_pct", 0.0),
         layer1_seconds=metrics.get("layer1_seconds", 0.0),
         layer2_seconds=metrics.get("layer2_seconds", 0.0),
         slippage_curve=slippage_curve,
@@ -367,6 +370,7 @@ async def simulate(req: SimulationRequest):
         fraud_summary=metrics.get("fraud_summary"),
         credit_scores=metrics.get("credit_scores"),
         interest_snapshots=metrics.get("interest_snapshots"),
+        anomalies=metrics.get("anomalies", []),
     )
 
 

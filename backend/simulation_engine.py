@@ -22,6 +22,7 @@ import argparse
 import logging
 import math
 import multiprocessing
+import subprocess
 import random
 import sys
 import time
@@ -36,6 +37,7 @@ import web3_client
 from credit_scoring import CreditScoringEngine
 from fraud_detector import FraudDetector
 from encs_rust import AMMPool
+from scoring_engine import AnomalyDetectionEngine
 
 # ── logging ───────────────────────────────────────────────────────────
 
@@ -104,35 +106,96 @@ def load_swap_events(data_dir: Path, max_rows: int | None = None) -> pl.DataFram
 # ── agent archetypes ──────────────────────────────────────────────────
 
 @dataclass
+class AgentBehaviorParams:
+    """configurable behavioral parameters for actors in the simulation."""
+    risk_appetite: float = 0.5   # 0.0 (conservative) to 1.0 (aggressive)
+    execution_speed: float = 1.0 # 0.0 (slow) to 1.0 (flashbots fast)
+
+
+@dataclass
 class RetailAgent:
     """retail trader: small, randomized, non-directional flow."""
 
     agent_id: str
     max_trade_size: float = 10_000.0
+    behavior: AgentBehaviorParams = field(default_factory=AgentBehaviorParams)
 
     def generate_order(self, rng: random.Random) -> tuple[float, bool]:
         """return (amount_in, zero_for_one) with uniform random sizing."""
-        amount_in = rng.uniform(1.0, self.max_trade_size)
-        zero_for_one = rng.random() < 0.5
-        return amount_in, zero_for_one
+        # adjust size based on risk appetite
+        adjusted_max = self.max_trade_size * (0.5 + self.behavior.risk_appetite)
+        amount = rng.uniform(1.0, adjusted_max)
+        zero_for_one = rng.choice([True, False])
+        return amount, zero_for_one
 
 
 @dataclass
 class PredatoryLiquidator:
     """predatory agent: large directional swaps designed to move price
-    past a liquidation threshold, then seize collateral on-chain."""
+    past a liquidation threshold, then seize collateral on-chain.
+    """
 
     agent_id: str
     target_address: str = ""
     attack_volume: float = DEFAULT_ATTACK_VOLUME
+    behavior: AgentBehaviorParams = field(default_factory=AgentBehaviorParams)
 
     def generate_attack(self) -> tuple[float, bool]:
         """return a large directional swap (always zero_for_one to crash price)."""
-        return self.attack_volume, True
+        # aggressive agents might double the attack size
+        actual_volume = self.attack_volume * (1.0 + self.behavior.risk_appetite)
+        return actual_volume, True
 
     def should_liquidate(self, slippage: float) -> bool:
         """true when observed slippage breaches the threshold."""
         return slippage >= SLIPPAGE_THRESHOLD
+
+
+@dataclass
+class ArbitrageBot:
+    """arbitrage bot: strictly neutral, exploits price divergences
+    between the AMM pool and a reference continuous price.
+    """
+    
+    agent_id: str
+    target_profit_bps: float = 10.0 # 0.1% minimum profit
+    behavior: AgentBehaviorParams = field(default_factory=AgentBehaviorParams)
+    
+    def generate_arb(self, current_pool_price: float, reference_price: float) -> tuple[float, bool] | None:
+        """decide purely based on price divergence. returns order or None."""
+        divergence = abs(current_pool_price - reference_price) / reference_price
+        target_div = (self.target_profit_bps / 10000.0) * (1.5 - self.behavior.risk_appetite)
+        
+        if divergence >= target_div:
+            # simple mock arb size proportional to divergence
+            amount = 10_000.0 * (divergence * 100) * self.behavior.execution_speed
+            zero_for_one = current_pool_price > reference_price
+            return amount, zero_for_one
+        return None
+
+
+@dataclass
+class MEVActor:
+    """mev actor: sophisticated searcher capable of front-running
+    and sandwiching unconfirmed mempool transactions.
+    """
+    
+    agent_id: str
+    behavior: AgentBehaviorParams = field(default_factory=AgentBehaviorParams)
+    
+    def generate_sandwich(self, victim_amount: float, victim_zfo: bool) -> tuple[float, float, bool]:
+        """returns (frontrun_amt, backrun_amt, zero_for_one).
+        only attacks large enough victims based on risk appetite.
+        """
+        # MEV requires high execution speed to guarantee ordering
+        if self.behavior.execution_speed < 0.8:
+            return 0.0, 0.0, False
+            
+        # size of attack scales with victim size and risk appetite
+        frontrun_amt = victim_amount * self.behavior.risk_appetite
+        backrun_amt = frontrun_amt * 0.99  # slightly less to account for fees
+        
+        return frontrun_amt, backrun_amt, victim_zfo
 
 
 # ── layer 1:  wind tunnel (multiprocessing worker) ────────────────────
@@ -163,6 +226,10 @@ def _run_wind_tunnel_chunk(
         agent_id="predator",
         attack_volume=attack_volume,
     )
+    arb_bot = ArbitrageBot(agent_id="arb-bot")
+    mev_actor = MEVActor(agent_id="mev-searcher")
+    
+    reference_price = pool.price()
 
     results: list[dict[str, Any]] = []
 
@@ -175,6 +242,24 @@ def _run_wind_tunnel_chunk(
 
         if amount_in <= 0:
             continue
+
+        # ── MEV sandwich frontrun ─────────────────────────────────────
+        f_amt, b_amt, f_zfo = 0.0, 0.0, False
+        if amount_in > 50_000.0:
+            f_amt, b_amt, f_zfo = mev_actor.generate_sandwich(amount_in, zero_for_one)
+            if f_amt > 0:
+                f_out, f_ep, f_slip = pool.execute_swap(f_amt, f_zfo)
+                results.append({
+                    "timestamp":        row.get("timestamp", ""),
+                    "source":           "mev-frontrun",
+                    "amount_in":        f_amt,
+                    "zero_for_one":     f_zfo,
+                    "amount_out":       f_out,
+                    "exec_price":       f_ep,
+                    "slippage_pct":     f_slip,
+                    "pool_price_after": pool.price(),
+                    "breach":           f_slip >= SLIPPAGE_THRESHOLD,
+                })
 
         amount_out, exec_price, slippage_pct = pool.execute_swap(
             amount_in, zero_for_one,
@@ -192,6 +277,21 @@ def _run_wind_tunnel_chunk(
             "breach":           slippage_pct >= SLIPPAGE_THRESHOLD,
         }
         results.append(record)
+
+        # ── MEV sandwich backrun ──────────────────────────────────────
+        if f_amt > 0:
+            b_out, b_ep, b_slip = pool.execute_swap(b_amt, not f_zfo)
+            results.append({
+                "timestamp":        row.get("timestamp", ""),
+                "source":           "mev-backrun",
+                "amount_in":        b_amt,
+                "zero_for_one":     not f_zfo,
+                "amount_out":       b_out,
+                "exec_price":       b_ep,
+                "slippage_pct":     b_slip,
+                "pool_price_after": pool.price(),
+                "breach":           b_slip >= SLIPPAGE_THRESHOLD,
+            })
 
         # ── retail background noise (inject every 5th event) ──────────
         if len(results) % 5 == 0:
@@ -223,6 +323,26 @@ def _run_wind_tunnel_chunk(
                 "slippage_pct":     p_slip,
                 "pool_price_after": pool.price(),
                 "breach":           p_slip >= SLIPPAGE_THRESHOLD,
+            })
+
+        # ── arbitrage bot ─────────────────────────────────────────────
+        # EMA of reference price to represent external market consensus
+        reference_price = reference_price * 0.99 + pool.price() * 0.01
+        
+        arb_order = arb_bot.generate_arb(pool.price(), reference_price)
+        if arb_order:
+            a_amt, a_zfo = arb_order
+            a_out, a_ep, a_slip = pool.execute_swap(a_amt, a_zfo)
+            results.append({
+                "timestamp":        row.get("timestamp", ""),
+                "source":           "arb-bot",
+                "amount_in":        a_amt,
+                "zero_for_one":     a_zfo,
+                "amount_out":       a_out,
+                "exec_price":       a_ep,
+                "slippage_pct":     a_slip,
+                "pool_price_after": pool.price(),
+                "breach":           a_slip >= SLIPPAGE_THRESHOLD,
             })
 
     return results
@@ -692,6 +812,44 @@ def run_simulation(
     # ── aggregate credit scoring across batches ───────────────────────
     merged_credit = _merge_credit_summaries(credit_summaries)
 
+    # ── anomaly detection & impermanent loss ──────────────────────────
+    anomaly_engine = AnomalyDetectionEngine()
+    anomalies = []
+
+    for res in all_results:
+        event = {
+            "type": "swap",
+            "user": "retail-historical" if res["source"] == "historical" else res["source"],
+            "amount": res["amount_in"],
+            "zero_for_one": res["zero_for_one"],
+            "timestamp_ms": int(time.time() * 1000),
+        }
+        anomaly = anomaly_engine.process_event(event)
+        if anomaly:
+            anomalies.append(anomaly)
+
+    for res in on_chain:
+        if res["liquidated"]:
+            event = {
+                "type": "liquidation",
+                "user": "sim-victim",
+                "liquidator": "sim-liquidator",
+                "amount": res["health_factor"],
+            }
+            anomaly = anomaly_engine.process_event(event)
+            if anomaly:
+                anomalies.append(anomaly)
+
+    il_pct = 0.0
+    if all_results:
+        initial_price = all_results[0].get("pool_price_after", 1.0)
+        final_price = all_results[-1].get("pool_price_after", 1.0)
+        price_ratio = final_price / initial_price if initial_price > 0 else 1.0
+        il_pct = (1.0 - (2 * math.sqrt(price_ratio) / (1 + price_ratio))) * 100.0
+
+    LOG.info("layer 3: detected %d anomalies. il=%.4f%%",
+             len(anomalies), il_pct)
+
     metrics = {
         "max_slippage":      max_slippage,
         "mean_slippage":     mean_slippage,
@@ -705,6 +863,9 @@ def run_simulation(
         "fraud_summary":     fraud_summary,
         "credit_scores":     merged_credit,
         "interest_snapshots": interest_snapshots,
+        "anomalies_count":   len(anomalies),
+        "anomalies":         anomalies,
+        "impermanent_loss_pct": il_pct,
     }
 
     LOG.info("═══ simulation complete ═══")

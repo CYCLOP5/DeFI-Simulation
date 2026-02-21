@@ -638,7 +638,7 @@ export default function Simulation() {
 
               <div className="p-4 flex flex-col lg:flex-row gap-4">
                 {/* Metrics */}
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 shrink-0">
+                <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 shrink-0">
                   <MetricCard
                     label="Max Slippage"
                     value={`${(results.max_slippage ?? 0).toFixed(2)}%`}
@@ -674,6 +674,15 @@ export default function Simulation() {
                     prefix=""
                     suffix=""
                     color="text-data-blue"
+                  />
+                  <MetricCard
+                    label="Anomalies"
+                    value={(results.anomalies_count ?? 0).toLocaleString()}
+                    delta={prevResults ? ((results.anomalies_count ?? 0) - (prevResults.anomalies_count ?? 0)) : 0}
+                    reversed={true}
+                    prefix=""
+                    suffix=""
+                    color={(results.anomalies_count ?? 0) > 0 ? "text-crisis-red" : "text-stability-green"}
                   />
                 </div>
 
@@ -823,6 +832,52 @@ export default function Simulation() {
                         </div>
                       ))}
                     </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Dynamic Credit & Anomaly Scoring (Features 5 & 6) */}
+              {(results.anomalies?.length > 0 || Object.keys(results.credit_scores || {}).length > 0) && (
+                <div className="px-4 pb-4">
+                  <div className="border-t border-border pt-3 grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* Anomalies */}
+                    {results.anomalies?.length > 0 && (
+                      <div>
+                        <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-crisis-red uppercase tracking-wider mb-2">
+                          <AlertTriangle className="w-3 h-3" />
+                          Detected Anomalies
+                        </p>
+                        <div className="max-h-32 overflow-auto rounded-lg border border-border bg-void-panel p-2 space-y-1">
+                          {results.anomalies.map((anom, i) => (
+                            <div key={i} className="flex flex-col gap-0.5 text-[10px] font-[family-name:var(--font-mono)] border-b border-white/5 pb-1 mb-1 last:border-0 last:pb-0 last:mb-0">
+                              <span className="text-crisis-red font-bold uppercase">{anom.type || "ANOMALY"}</span>
+                              <span className="text-text-muted truncate">{anom.user}: {JSON.stringify(anom).slice(0, 80)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Credit Scores */}
+                    {Object.keys(results.credit_scores || {}).length > 0 && (
+                      <div>
+                        <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-stability-green uppercase tracking-wider mb-2">
+                          <TrendingDown className="w-3 h-3" />
+                          Dynamic Credit Scores
+                        </p>
+                        <div className="max-h-32 overflow-auto rounded-lg border border-border bg-void-panel p-2 space-y-1">
+                          {Object.entries(results.credit_scores).map(([user, score], i) => (
+                            <div key={i} className="flex justify-between items-center text-[10px] font-[family-name:var(--font-mono)] border-b border-white/5 pb-1 mb-1 last:border-0 last:pb-0 last:mb-0">
+                              <span className="text-text-secondary truncate pr-2 max-w-[200px]" title={user}>{user}</span>
+                              <span className={cn(
+                                "font-bold",
+                                score < 300 ? "text-crisis-red" : score > 700 ? "text-stability-green" : "text-amber-warn"
+                              )}>{Math.round(score)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
