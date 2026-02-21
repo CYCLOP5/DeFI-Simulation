@@ -9,6 +9,8 @@ dependencies:
   - fastapi
   - uvicorn
   - pydantic
+  - pydantic-settings
+  - python-dotenv
   - mlflow
   - maturin
   - imbalanced-learn
