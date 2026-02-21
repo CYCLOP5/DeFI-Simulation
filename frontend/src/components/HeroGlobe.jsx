@@ -1,15 +1,19 @@
-import { useRef, useMemo } from "react";
+import { useRef, useMemo, useEffect, useState } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
 import * as THREE from "three";
+import gsap from "gsap";
+import { ScrollTrigger } from "gsap/ScrollTrigger";
+
+gsap.registerPlugin(ScrollTrigger);
 
 /**
  * A slowly rotating wireframe icosphere — used as the Landing page hero background.
+ * Interactive: hover to enlarge + spin faster, scroll to scale up via GSAP ScrollTrigger.
  */
 
-function WireGlobe() {
+function WireGlobe({ hovered }) {
   const meshRef = useRef();
   const points = useMemo(() => {
-    // Create random connection lines on a sphere surface
     const pts = [];
     const count = 200;
     for (let i = 0; i < count; i++) {
@@ -58,11 +62,27 @@ function WireGlobe() {
     return geo;
   }, [points]);
 
-  useFrame((_, delta) => {
-    if (meshRef.current) {
-      meshRef.current.rotation.y += delta * 0.06;
-      meshRef.current.rotation.x += delta * 0.015;
+  // Smoothly animate rotation speed and internal scale based on hover
+  const targetSpeed = useRef({ y: 0.25, x: 0.06 });
+  const currentSpeed = useRef({ y: 0.25, x: 0.06 });
+
+  useEffect(() => {
+    if (hovered) {
+      targetSpeed.current = { y: 0.55, x: 0.15 };
+    } else {
+      targetSpeed.current = { y: 0.25, x: 0.06 };
     }
+  }, [hovered]);
+
+  useFrame((_, delta) => {
+    if (!meshRef.current) return;
+
+    // Lerp rotation speed for a smooth transition
+    currentSpeed.current.y += (targetSpeed.current.y - currentSpeed.current.y) * 0.05;
+    currentSpeed.current.x += (targetSpeed.current.x - currentSpeed.current.x) * 0.05;
+
+    meshRef.current.rotation.y += delta * currentSpeed.current.y;
+    meshRef.current.rotation.x += delta * currentSpeed.current.x;
   });
 
   return (
@@ -72,7 +92,7 @@ function WireGlobe() {
         <lineBasicMaterial
           color="#32e0c4"
           transparent
-          opacity={0.12}
+          opacity={0.30}
           depthWrite={false}
         />
       </lineSegments>
@@ -81,9 +101,9 @@ function WireGlobe() {
       <points geometry={dotGeometry}>
         <pointsMaterial
           color="#05d5fa"
-          size={0.04}
+          size={0.06}
           transparent
-          opacity={0.6}
+          opacity={0.8}
           sizeAttenuation
         />
       </points>
@@ -95,7 +115,7 @@ function WireGlobe() {
           wireframe
           color="#ff2a6d"
           transparent
-          opacity={0.06}
+          opacity={0.35}
         />
       </mesh>
     </group>
@@ -103,15 +123,69 @@ function WireGlobe() {
 }
 
 export default function HeroGlobe({ className }) {
+  const wrapperRef = useRef(null);
+  const [hovered, setHovered] = useState(false);
+
+  // ── Hover: scale up with a springy GSAP tween ──
+  useEffect(() => {
+    const el = wrapperRef.current;
+    if (!el) return;
+
+    if (hovered) {
+      gsap.to(el, {
+        scale: 1.08,
+        duration: 0.5,
+        ease: "elastic.out(1, 0.4)",
+      });
+    } else {
+      gsap.to(el, {
+        scale: 1,
+        duration: 0.6,
+        ease: "elastic.out(1, 0.5)",
+      });
+    }
+  }, [hovered]);
+
+  // ── Scroll: scale the globe larger as user scrolls down ──
+  useEffect(() => {
+    const el = wrapperRef.current;
+    if (!el) return;
+
+    const ctx = gsap.context(() => {
+      gsap.fromTo(
+        el,
+        { scale: 0.85 },
+        {
+          scale: 1.25,
+          ease: "none",
+          scrollTrigger: {
+            trigger: el,
+            start: "top bottom",   // animation starts when top of globe hits bottom of viewport
+            end: "bottom top",     // animation ends when bottom of globe leaves top of viewport
+            scrub: 1.2,            // smooth 1.2s lag behind scroll
+          },
+        }
+      );
+    }, el);
+
+    return () => ctx.revert();
+  }, []);
+
   return (
-    <div className={className}>
+    <div
+      ref={wrapperRef}
+      className={className}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      style={{ willChange: "transform", cursor: "pointer" }}
+    >
       <Canvas
         camera={{ position: [0, 0, 7], fov: 50 }}
         gl={{ alpha: true, antialias: true }}
         style={{ background: "transparent" }}
       >
         <ambientLight intensity={0.15} />
-        <WireGlobe />
+        <WireGlobe hovered={hovered} />
       </Canvas>
     </div>
   );

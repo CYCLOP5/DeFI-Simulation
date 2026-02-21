@@ -323,7 +323,7 @@ function DefaultTicker({ defaults = [], distressed = [] }) {
 /* ── Stable empty object so statusMap ref never changes when there's no status ── */
 const EMPTY_STATUS_MAP = Object.freeze({});
 
-/* ── Scenario Presets for Mechanical Simulation ── */
+/* ── Scenario Presets for Liquidity Engine Simulation ── */
 const SCENARIOS = {
   "2008_GFC": {
     label: "2008 Global Financial Crisis",
@@ -489,7 +489,7 @@ const STRATEGIC_SCENARIOS = {
 
 export default function Simulation() {
   // ── State ──
-  const [tab, setTab] = useState("mechanical");
+  const [tab, setTab] = useState("Liquidity Engine");
   const [topology, setTopology] = useState(null);
   const [loading, setLoading] = useState(true);
   const [simulating, setSimulating] = useState(false);
@@ -564,7 +564,7 @@ export default function Simulation() {
     const s = SCENARIOS[key] || CLIMATE_SCENARIOS[key] || STRATEGIC_SCENARIOS[key];
     if (!s) return;
 
-    // Mechanical
+    // Liquidity Engine
     if (s.params.severity !== undefined) setSeverity(s.params.severity);
     if (s.params.panicRate !== undefined) setPanicRate(s.params.panicRate);
     if (s.params.sigma !== undefined) setSigma(s.params.sigma);
@@ -968,7 +968,7 @@ export default function Simulation() {
     setError(null);
     try {
       let res;
-      if (tab === "climate") {
+      if (tab === "Compliance Shocks") {
         res = await runClimate({
           carbonTax,
           greenSubsidy,
@@ -979,7 +979,7 @@ export default function Simulation() {
           circuitBreakerEnabled,
           circuitBreakerThreshold,
         });
-      } else if (tab === "strategic") {
+      } else if (tab === "Adversarial Agents") {
         res = await runSimulation({
           useStrategic: true,
           strategicAlpha: gameAlpha,
@@ -1110,22 +1110,22 @@ export default function Simulation() {
         <GlassPanel className="!p-3">
           <div className="flex gap-1.5 flex-wrap">
             <TabBtn
-              active={tab === "mechanical"}
-              onClick={() => switchTab("mechanical")}
+              active={tab === "Liquidity Engine"}
+              onClick={() => switchTab("Liquidity Engine")}
               icon={Settings}
-              label="Mechanical"
+              label="Liquidity Engine"
             />
             <TabBtn
               active={tab === "strategic"}
               onClick={() => switchTab("strategic")}
               icon={Gamepad2}
-              label="Strategic"
+              label="Adversarial Agents"
             />
             <TabBtn
               active={tab === "climate"}
               onClick={() => switchTab("climate")}
               icon={CloudLightning}
-              label="Climate"
+              label="Compliance Shocks"
             />
           </div>
         </GlassPanel>
@@ -1135,7 +1135,7 @@ export default function Simulation() {
           <div className="flex items-center gap-2 mb-2">
             <Settings className="h-4 w-4 text-text-secondary" />
             <span className="text-xs font-[family-name:var(--font-mono)] uppercase tracking-wider text-text-secondary">
-              {tab === "mechanical"
+              {tab === "Liquidity Engine"
                 ? "Shock Parameters"
                 : tab === "climate"
                   ? "Climate Scenario"
@@ -1144,7 +1144,7 @@ export default function Simulation() {
           </div>
 
           <AnimatePresence mode="wait">
-            {tab === "mechanical" && (
+            {tab === "Liquidity Engine" && (
               <motion.div
                 key="mech"
                 initial={{ opacity: 0, x: -10 }}
@@ -1183,7 +1183,7 @@ export default function Simulation() {
                 {/* Trigger Bank Selector */}
                 <div className="space-y-1.5">
                   <span className="text-[11px] text-text-secondary uppercase tracking-wider font-[family-name:var(--font-mono)]">
-                    Trigger Bank
+                    Target Protocol
                   </span>
                   <div className="relative">
                     <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-text-muted pointer-events-none" />
@@ -1337,7 +1337,7 @@ export default function Simulation() {
                         min={0}
                         max={1}
                         suffix="%"
-                        description="Percentage of total interbank exposure routed through CCP"
+                        description="Percentage of total Protocol Dependency routed through CCP"
                       />
                       <Slider
                         label="Default Fund %"

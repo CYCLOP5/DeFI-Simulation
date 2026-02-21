@@ -20,7 +20,7 @@ export default function App() {
         <Route path="/methodology" element={<Methodology />} />
         <Route path="/implementation" element={<Implementation />} />
         <Route path="/simulation" element={<Simulation />} />
-        <Route path="/benchmarking" element={<Benchmarking />} />
+        {/* <Route path="/benchmarking" element={<Benchmarking />} /> */}
         <Route path="/banks" element={<BankExplorer />} />
         <Route path="/terminology" element={<Terminology />} />
         <Route path="/how-to-use" element={<HowToUse />} />

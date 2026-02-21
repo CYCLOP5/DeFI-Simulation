@@ -1,6 +1,9 @@
-import { useRef } from "react";
-import { motion, useScroll, useTransform } from "framer-motion";
+// Change this:
+import { useState, useEffect, useRef } from "react"; // Added useState, useEffect
+import { motion, useScroll, useTransform, AnimatePresence } from "framer-motion"; // Added AnimatePresence
+// ... keep other imports
 import { Link } from "react-router-dom";
+import SplashScreen from "../components/SplashScreen";
 import {
   Network,
   BrainCircuit,
@@ -14,6 +17,7 @@ import {
 } from "lucide-react";
 import HeroGlobe from "../components/HeroGlobe";
 import FeatureCard from "../components/FeatureCard";
+import Footer from "../components/Footer";
 
 /* ── Fade-up animation wrapper ──────────────────────────────────── */
 function FadeUp({ children, delay = 0, className = "" }) {
@@ -37,12 +41,34 @@ export default function Landing() {
     offset: ["start start", "end start"],
   });
 
+  // scroll handler for hint
+  const scrollToStats = () => {
+    const el = document.getElementById('stats-section');
+    if (el) el.scrollIntoView({ behavior: 'smooth' });
+  };
+
   const globeY = useTransform(scrollYProgress, [0, 1], [0, 150]);
   const globeOpacity = useTransform(scrollYProgress, [0, 0.7], [1, 0]);
   const textY = useTransform(scrollYProgress, [0, 1], [0, -60]);
 
+
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    // Show splash screen for 5 seconds
+    const timer = setTimeout(() => {
+      setLoading(false);
+    }, 5000);
+
+    return () => clearTimeout(timer);
+  }, []);
+
+
   return (
     <>
+      <AnimatePresence>
+        {loading && <SplashScreen key="splash" />}
+      </AnimatePresence>
       {/* ═══ HERO ═══════════════════════════════════════════════════ */}
       <section
         ref={heroRef}
@@ -53,7 +79,7 @@ export default function Landing() {
           style={{ y: globeY, opacity: globeOpacity }}
           className="absolute inset-0 flex items-center justify-center pointer-events-none"
         >
-          <HeroGlobe className="h-[700px] w-[700px] opacity-70" />
+          <HeroGlobe className="h-[700px] w-[800px] opacity-70" />
         </motion.div>
 
         {/* Radial overlay */}
@@ -126,12 +152,12 @@ export default function Landing() {
               Launch Simulation
               <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
             </Link>
-            <Link
+            {/* <Link
               to="/methodology"
               className="flex items-center gap-2 rounded-xl border border-border-bright px-7 py-3.5 text-sm font-medium text-text-secondary hover:text-white hover:border-white/20 transition-all"
             >
               Read Methodology
-            </Link>
+            </Link> */}
           </motion.div>
         </motion.div>
 
@@ -140,7 +166,8 @@ export default function Landing() {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           transition={{ delay: 1.5 }}
-          className="absolute bottom-10 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2"
+          onClick={scrollToStats}
+          className="absolute bottom-10 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 cursor-pointer"
         >
           <span className="text-[10px] uppercase tracking-[0.2em] text-text-muted font-[family-name:var(--font-mono)]">
             Scroll to explore
@@ -155,7 +182,7 @@ export default function Landing() {
       </section>
 
       {/* ═══ STATS BAR ═════════════════════════════════════════════ */}
-      <section className="relative border-y border-border bg-void-light/50">
+      <section id="stats-section" className="relative border-y border-border bg-void-light/50">
         <div className="mx-auto grid max-w-6xl grid-cols-2 md:grid-cols-4 divide-x divide-border">
           {[
             { value: "4,500+", label: "Banks Modeled", icon: Shield },
@@ -253,14 +280,15 @@ export default function Landing() {
 
       {/* Footer */}
       <footer className="border-t border-border py-10 px-6">
-        <div className="mx-auto max-w-6xl flex flex-col sm:flex-row items-center justify-between gap-4">
+        {/* <div className="mx-auto max-w-6xl flex flex-col sm:flex-row items-center justify-between gap-4">
           <span className="text-xs text-text-muted font-[family-name:var(--font-mono)]">
             ENCS v1.0 — Eisenberg-Noe Contagion Simulation
           </span>
           <span className="text-xs text-text-muted">
             Built for DataHack 2026 &middot; Team LowerTaperFade
           </span>
-        </div>
+        </div> */}
+        <Footer />
       </footer>
     </>
   );
