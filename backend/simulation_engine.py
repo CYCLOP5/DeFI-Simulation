@@ -57,22 +57,41 @@ DEFAULT_ORACLE_LATENCY = 0.5       # seconds
 DEFAULT_LIQUIDITY = 1e12           # fallback pool liquidity
 NUM_WORKERS = multiprocessing.cpu_count() or 4
 
+# ── memory safety caps ────────────────────────────────────────────────
+
+DEFAULT_MAX_ROWS = 50_000         # sample cap for api-triggered runs
+MAX_LAYER2_BREACHES = 10           # cap on-chain liquidation attempts
+
 
 # ── data loading ──────────────────────────────────────────────────────
 
-def load_swap_events(data_dir: Path) -> pl.DataFrame:
-    """load all swap parquet chunks, cast numeric columns, sort by time."""
-    pattern = str(data_dir / "*.parquet")
-    LOG.info("loading swap parquets from %s", pattern)
-    df = pl.read_parquet(pattern)
+def load_swap_events(data_dir: Path, max_rows: int | None = None) -> pl.DataFrame:
+    """load swap parquet chunks, cast numeric columns, sort by time.
 
-    # etl stores sqrt_price_x96 and tick as strings — cast to numeric
-    df = df.with_columns(
-        pl.col("sqrt_price_x96").cast(pl.Float64),
-        pl.col("tick").cast(pl.Int32),
-        pl.col("amount0").cast(pl.Float64),
-        pl.col("amount1").cast(pl.Float64),
-    ).sort("timestamp")
+    uses polars lazy scan so the full dataset is never materialised in
+    memory.  when *max_rows* is set, only that many rows are collected
+    (streamed), keeping peak RAM well below the 1.9 GB on-disk total.
+    """
+    pattern = str(data_dir / "*.parquet")
+    LOG.info("loading swap parquets from %s (max_rows=%s)",
+             pattern, max_rows or "all")
+
+    lf = (
+        pl.scan_parquet(pattern)
+        .with_columns(
+            pl.col("sqrt_price_x96").cast(pl.Float64),
+            pl.col("tick").cast(pl.Int32),
+            pl.col("amount0").cast(pl.Float64),
+            pl.col("amount1").cast(pl.Float64),
+        )
+        .sort("timestamp")
+    )
+
+    if max_rows:
+        # deterministic slice from the sorted stream — no full materialise
+        lf = lf.head(max_rows)
+
+    df = lf.collect(streaming=True)
 
     LOG.info("loaded %d swap events across %d pools",
              df.height, df.select("pool_id").n_unique())
@@ -223,6 +242,15 @@ def run_crash_test(
         LOG.info("layer 2: no breaches to process")
         return []
 
+    # ── check anvil connectivity before attempting deployment ──────────
+    try:
+        _w3_check = web3_client.connect(ANVIL_URL)
+        if not _w3_check.is_connected():
+            raise ConnectionError("anvil not reachable")
+    except Exception as exc:
+        LOG.warning("layer 2: skipping — anvil not available at %s (%s)", ANVIL_URL, exc)
+        return []
+
     LOG.info("layer 2: deploying contract stack to anvil …")
     stack = web3_client.deploy_full_stack(ANVIL_URL)
     w3 = stack["w3"]
@@ -241,24 +269,36 @@ def run_crash_test(
     collateral_amt = w3.to_wei(5, "ether")
     borrow_amt = w3.to_wei(3, "ether")
 
+    # ── grant KYC roles before any pool interactions ──────────────────
+    web3_client.assign_kyc_role(
+        w3, registry, admin_key,
+        victim_addr, "RETAIL", "sim-victim",
+    )
+    web3_client.assign_kyc_role(
+        w3, registry, admin_key,
+        liquidator_addr, "LIQUIDATOR", "sim-liquidator",
+    )
+
     web3_client.deposit(w3, pool_contract, victim_key, deposit_amt)
     web3_client.post_collateral(w3, pool_contract, victim_key, collateral_amt)
     web3_client.borrow(w3, pool_contract, victim_key, borrow_amt)
     LOG.info("layer 2: victim position established — collateral=%s  debt=%s",
              collateral_amt, borrow_amt)
 
-    # ── grant LIQUIDATOR role ─────────────────────────────────────────
-    web3_client.assign_kyc_role(
-        w3, registry, admin_key,
-        liquidator_addr, "LIQUIDATOR", "sim-liquidator",
-    )
-
     on_chain_results: list[dict[str, Any]] = []
+
+    # the pool is deployed with oracle = 1e18 (unit price), so
+    # the liquidation threshold sits at:
+    #   collateral * oracle / 1e18 < debt * collateralFactor / 100
+    #   5 * oracle < 3 * 1.5  =>  oracle < 0.9e18
+    # mapping the slippage directly onto the oracle price means a 15%
+    # breach sets oracle to 0.85e18 — below 0.9e18 → liquidation.
+    INITIAL_ORACLE = 10**18  # must match deploy_full_stack default
 
     for idx, breach in enumerate(breaches):
         # derive a crashed oracle price from the breach's slippage
         crash_factor = max(0.01, 1.0 - breach["slippage_pct"] / 100.0)
-        new_oracle_price = int(2000 * crash_factor * 1e18)
+        new_oracle_price = int(INITIAL_ORACLE * crash_factor)
 
         t0 = time.perf_counter()
 
@@ -281,8 +321,10 @@ def run_crash_test(
         gas_used = 0
         liquidated = False
 
-        # health factor < 1e18 means undercollateralized
-        if health < 10**18:
+        # contract uses collateralFactor=150, so positions are
+        # liquidatable when healthFactor < 1.5e18 (not 1e18)
+        COLLATERAL_FACTOR_SCALED = 150 * 10**16  # 1.5e18
+        if health < COLLATERAL_FACTOR_SCALED:
             try:
                 receipt = web3_client.liquidate(
                     w3, pool_contract, liquidator_key, victim_addr,
@@ -323,9 +365,9 @@ def run_crash_test(
                 web3_client.deposit(w3, pool_contract, victim_key, deposit_amt)
                 web3_client.post_collateral(w3, pool_contract, victim_key, collateral_amt)
                 web3_client.borrow(w3, pool_contract, victim_key, borrow_amt)
-                # restore oracle
+                # restore oracle to initial unit price
                 web3_client.update_oracle_price(
-                    w3, pool_contract, admin_key, 2000 * 10**18,
+                    w3, pool_contract, admin_key, INITIAL_ORACLE,
                 )
             except Exception as exc:
                 LOG.warning("layer 2: failed to reset victim — %s", exc)
@@ -344,16 +386,21 @@ def run_simulation(
     oracle_latency: float = DEFAULT_ORACLE_LATENCY,
     num_workers: int = NUM_WORKERS,
     data_dir: Path = DATA_DIR,
+    max_rows: int | None = None,
 ) -> dict[str, Any]:
     """full simulation: load data → layer 1 (parallel) → layer 2 (on-chain).
 
     returns aggregated metrics dict suitable for mlflow logging.
+    when max_rows is set, the dataset is sampled down to that size
+    before processing to keep memory usage bounded.
     """
     LOG.info("═══ simulation start ═══  workers=%d  attack_volume=%.0f  "
-             "oracle_latency=%.2fs", num_workers, attack_volume, oracle_latency)
+             "oracle_latency=%.2fs  max_rows=%s",
+             num_workers, attack_volume, oracle_latency,
+             max_rows or "all")
 
-    # ── load data ─────────────────────────────────────────────────────
-    df = load_swap_events(data_dir)
+    # ── load data (already capped via lazy scan when max_rows set) ────
+    df = load_swap_events(data_dir, max_rows=max_rows)
 
     # extract initial pool state from the first row
     first = df.row(0, named=True)
@@ -372,10 +419,15 @@ def run_simulation(
     chunk_size = math.ceil(total_rows / num_workers)
     all_rows = df.to_dicts()
 
+    # free the polars df now — we only need the python dicts from here
+    del df
+
     chunks = [
         all_rows[i : i + chunk_size]
         for i in range(0, total_rows, chunk_size)
     ]
+    # free the flat list — workers only need their own chunk
+    del all_rows
     LOG.info("partitioned %d rows into %d chunks (≈%d rows each)",
              total_rows, len(chunks), chunk_size)
 
@@ -397,8 +449,11 @@ def run_simulation(
              len(all_results), t_layer1,
              len(all_results) / t_layer1 if t_layer1 > 0 else 0)
 
-    # ── extract breach events ─────────────────────────────────────────
+    # ── extract breach events (capped for layer 2) ────────────────────
     breaches = [r for r in all_results if r.get("breach")]
+    if len(breaches) > MAX_LAYER2_BREACHES:
+        LOG.info("capping layer 2 breaches %d → %d", len(breaches), MAX_LAYER2_BREACHES)
+        breaches = breaches[:MAX_LAYER2_BREACHES]
     slippages = [r["slippage_pct"] for r in all_results if r["slippage_pct"] > 0]
 
     max_slippage = max(slippages) if slippages else 0.0
