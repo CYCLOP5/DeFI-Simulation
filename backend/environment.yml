@@ -1,4 +1,4 @@
-name: rust_eze_sim
+name: astro
 channels:
   - conda-forge
   - defaults
