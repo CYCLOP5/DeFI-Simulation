@@ -19,7 +19,7 @@ const links = [
   { to: "/implementation", label: "Architecture", icon: Layers },
   { to: "/simulation", label: "Simulation", icon: Network },
   { to: "/benchmarking", label: "Benchmarking", icon: Activity },
-  { to: "/banks", label: "Banks", icon: Database },
+  { to: "/banks", label: "Protocols", icon: Database },
   { to: "/how-to-use", label: "How to Use", icon: BookOpen },
   { to: "/terminology", label: "Glossary", icon: GraduationCap },
 ];
@@ -52,10 +52,10 @@ export default function Navbar() {
           </div>
           <div className="flex flex-col">
             <span className="font-[family-name:var(--font-display)] text-lg font-bold tracking-tight text-white leading-none group-hover:text-crisis-red transition-colors">
-              ENCS
+              Rust-eze
             </span>
             <span className="text-text-secondary font-medium text-[10px] uppercase tracking-wider leading-none mt-1">
-              Systemic Risk Engine
+              DeFi Risk &amp; Liquidity Simulation Lab
             </span>
           </div>
         </Link>

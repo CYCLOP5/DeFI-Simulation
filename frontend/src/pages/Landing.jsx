@@ -76,7 +76,7 @@ export default function Landing() {
               <span className="relative rounded-full h-2 w-2 bg-crisis-red" />
             </span>
             <span className="text-xs font-[family-name:var(--font-mono)] text-crisis-red tracking-wide uppercase">
-              Systemic Risk Intelligence
+              DeFi Risk Intelligence
             </span>
           </motion.div>
 
@@ -91,7 +91,7 @@ export default function Landing() {
             <span className="block mt-2">
               of{" "}
               <span className="text-transparent bg-clip-text bg-gradient-to-r from-crisis-red via-neon-purple to-stability-green">
-                Collapse
+                Liquidation
               </span>
             </span>
           </motion.h1>
@@ -103,13 +103,13 @@ export default function Landing() {
             transition={{ duration: 0.7, delay: 0.6 }}
             className="mt-8 mx-auto max-w-2xl text-lg text-text-secondary leading-relaxed"
           >
-            Map the invisible fault-lines in global banking.
-            Simulate cascading failures across{" "}
-            <span className="text-stability-green font-medium">4,500+ institutions</span>,
-            predict contagion with{" "}
+            Map the invisible fault-lines in DeFi protocols.
+            Simulate flash loan attacks across{" "}
+            <span className="text-stability-green font-medium">smart contracts</span>,
+            predict liquidation cascades with{" "}
             <span className="text-data-blue font-medium">Graph Neural Networks</span>,
-            and stress-test against{" "}
-            <span className="text-crisis-red font-medium">Green Swan</span> climate shocks.
+            and stress-test with{" "}
+            <span className="text-crisis-red font-medium">Agentic AI</span> adversaries.
           </motion.p>
 
           {/* CTAs */}
@@ -158,9 +158,9 @@ export default function Landing() {
       <section className="relative border-y border-border bg-void-light/50">
         <div className="mx-auto grid max-w-6xl grid-cols-2 md:grid-cols-4 divide-x divide-border">
           {[
-            { value: "4,500+", label: "Banks Modeled", icon: Shield },
-            { value: "46.39", label: "Interbank Volume", icon: TrendingDown },
-            { value: "13-dim", label: "PNA Feature Space", icon: BrainCircuit },
+            { value: "4,500+", label: "DeFi Protocols", icon: Shield },
+            { value: "$1T+", label: "TVL Modeled", icon: TrendingDown },
+            { value: "13-dim", label: "GNN Feature Space", icon: BrainCircuit },
             { value: "<1s", label: "Rust Simulation", icon: Zap },
           ].map(({ value, label, icon: Icon }, i) => (
             <FadeUp key={label} delay={i * 0.1}>
@@ -191,7 +191,7 @@ export default function Landing() {
               Four Pillars of
               <br />
               <span className="text-transparent bg-clip-text bg-gradient-to-r from-stability-green to-data-blue">
-                Systemic Intelligence
+                DeFi Intelligence
               </span>
             </h2>
           </FadeUp>
@@ -199,29 +199,29 @@ export default function Landing() {
           <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
             <FeatureCard
               icon={Network}
-              title="Eisenberg-Noe Clearing"
-              description="Physics-based cascade simulation. Computes unique clearing payment vectors via fixed-point iteration over the interbank liability matrix."
+              title="Flash Loan Engine"
+              description="Dual-layer simulation of uncollateralized flash loans exploiting oracle latency to drain AMM pool liquidity via slippage manipulation."
               color="green"
               delay={0}
             />
             <FeatureCard
               icon={BrainCircuit}
               title="Graph Neural Network"
-              description="Edge-aware PNA with 13-dimensional features and Monte Carlo aggregation. Predicts risk frequency scores from topology + balance-sheet signals."
+              description="Edge-aware PNA with 13-dimensional features across the DeFi protocol topology. Predicts liquidation risk scores from on-chain signals."
               color="blue"
               delay={0.1}
             />
             <FeatureCard
               icon={Gamepad2}
-              title="Game Theory Engine"
-              description="Morris & Shin (1998) global games. Models coordination failure via Bayesian belief updates under opaque vs. transparent regimes."
+              title="Agentic AI Attacker"
+              description="LLM-guided adversarial whale that optimizes multi-round attack strategy — trade sizing, timing, and MEV extraction across DeFi protocols."
               color="purple"
               delay={0.2}
             />
             <FeatureCard
               icon={CloudLightning}
-              title="Green Swan Shock"
-              description="Climate transition risk module. Simulates sudden carbon tax stranding brown assets, with cross-border US→EU contagion propagation."
+              title="AMM Slippage Simulator"
+              description="Rust-powered AMM pool engine computing impermanent loss, slippage curves, and liquidation cascades under adversarial conditions."
               color="red"
               delay={0.3}
             />
@@ -234,17 +234,17 @@ export default function Landing() {
         <FadeUp>
           <div className="mx-auto max-w-3xl text-center">
             <h2 className="font-[family-name:var(--font-display)] text-3xl sm:text-4xl font-bold mb-6">
-              Ready to stress-test the system?
+              Ready to stress-test DeFi?
             </h2>
             <p className="text-text-secondary mb-10 max-w-xl mx-auto">
-              Enter the simulation dashboard, trigger cascading failures, and
-              watch the network unravel in real-time 3D.
+              Enter the simulation lab, launch flash loan attacks, and
+              watch liquidation cascades propagate in real-time 3D.
             </p>
             <Link
               to="/simulation"
               className="group inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-crisis-red to-neon-purple px-8 py-4 text-sm font-semibold text-white shadow-lg shadow-crisis-red/20 hover:shadow-crisis-red/30 transition-all hover:scale-105"
             >
-              Enter Mission Control
+              Enter Simulation Lab
               <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
             </Link>
           </div>
@@ -255,7 +255,7 @@ export default function Landing() {
       <footer className="border-t border-border py-10 px-6">
         <div className="mx-auto max-w-6xl flex flex-col sm:flex-row items-center justify-between gap-4">
           <span className="text-xs text-text-muted font-[family-name:var(--font-mono)]">
-            ENCS v1.0 — Eisenberg-Noe Contagion Simulation
+            Rust-eze v1.0 — DeFi Risk & Liquidity Simulation Lab
           </span>
           <span className="text-xs text-text-muted">
             Built for DataHack 2026 &middot; Team LowerTaperFade
