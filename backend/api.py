@@ -99,17 +99,12 @@ class SimulationRequest(BaseModel):
         gt=0,
         description="initial amm pool liquidity",
     )
-    max_rows: int | None = Field(
-        default=None,
-        description="max swap events to process (null = entire dataset, min 10000 when set)",
+    max_rows: int = Field(
+        default=10_000,
+        ge=1_000,
+        le=500_000,
+        description="max swap events to process (default 10k, max 500k)",
     )
-
-    @field_validator("max_rows")
-    @classmethod
-    def _max_rows_min(cls, v: int | None) -> int | None:
-        if v is not None and v < 10_000:
-            raise ValueError("max_rows must be at least 10,000 when set")
-        return v
 
 
 class SlippageCurve(BaseModel):
