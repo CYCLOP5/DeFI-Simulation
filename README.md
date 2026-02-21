@@ -78,7 +78,7 @@ A full-stack adversarial simulation platform that stress-tests DeFi protocols ag
 │                                                                              │
 ├──────────────────────────────────────────────────────────────────────────────┤
 │                                                                              │
-│   Simulation Engine (simulation_engine.py — 1,215 lines)                     │
+│   Simulation Engine (simulation_engine.py — 1,750+ lines)                    │
 │   ┌─────────────────┐  ┌──────────────────┐  ┌─────────────────────────┐     │
 │   │  Layer 1         │  │  Layer 2          │  │  Layer 3                │     │
 │   │  Wind Tunnel     │  │  Crash Test       │  │  Scoring & Anomalies   │     │
@@ -98,14 +98,18 @@ A full-stack adversarial simulation platform that stress-tests DeFi protocols ag
 ├──────────────────────────────────────────────────────────────────────────────┤
 │                                                                              │
 │   On-Chain Layer  (Foundry · Solidity ^0.8.24 · Anvil ephemeral chain)       │
-│   ├── VulnerableLendingPool   compound interest (rpow), circuit breaker,     │
-│   │                            credit scoring integration                    │
+│   ├── VulnerableLendingPool   timestamp interest (rpow), circuit breaker,    │
+│   │                            intra-block flash loan detection, credit      │
+│   │                            scoring integration, normalized health factor │
 │   ├── PerpetualFutures        funding rate, mark/index price, liquidation    │
 │   ├── OptionsVault            Black-Scholes pricing, Greeks, calls/puts      │
 │   ├── FlashLoanExploit        5-step oracle manipulation attack              │
 │   ├── IdentityRegistry        RBAC / KYC roles (OpenZeppelin AccessControl)  │
 │   ├── CreditScoring           on-chain dynamic credit scoring (0–1000)       │
 │   ├── PrivateOrderRouter      commit-reveal + ZK proof (front-run defense)   │
+│   ├── ZKSoulboundToken        non-transferable ERC-721 minted via ZK proof   │
+│   ├── GovernanceDAO           minimal governance with attack surfaces         │
+│   ├── GovernanceToken         ERC-20 voting token for DAO proposals           │
 │   └── Groth16Verifier         on-chain BN254 pairing verification            │
 │                                                                              │
 ├──────────────────────────────────────────────────────────────────────────────┤
@@ -142,7 +146,7 @@ A full-stack adversarial simulation platform that stress-tests DeFi protocols ag
 |:---|:---|
 | **AMM Core** | Rust (edition 2024), PyO3 0.23, Rayon 1.10, rand 0.8, BTreeMap tick-indexed liquidity — compiled to native via Maturin |
 | **Simulation** | Python 3.11, Polars (lazy parquet scan), `multiprocessing` + `ThreadPoolExecutor`, JIT liquidity + MEV-Share models |
-| **Agentic AI** | LiteLLM → Groq / OpenAI (`openai/gpt-oss-120b`), iterative observe→plan→execute→evaluate loop |
+| **Agentic AI** | LiteLLM → Groq (`groq/llama-3.1-8b-instant`), iterative observe→plan→execute→evaluate loop |
 | **ML** | PyTorch, PyTorch Geometric (`GATConv`), MLflow experiment tracking, scikit-learn, imbalanced-learn |
 | **Blockchain** | Solidity ^0.8.24, Foundry (Forge + Anvil), OpenZeppelin AccessControl, PRBMath-style `rpow` |
 | **Derivatives** | PerpetualFutures (funding rate, mark/index price), OptionsVault (Black-Scholes, Greeks, calls/puts) |
@@ -178,7 +182,7 @@ low-taper-fade/
 │
 ├── backend/
 │   ├── api.py                   FastAPI endpoints (10 routes)
-│   ├── simulation_engine.py     dual-layer simulation engine (1,215 lines)
+│   ├── simulation_engine.py     dual-layer simulation engine (1,750+ lines)
 │   ├── agentic_attacker.py      LLM-driven adversarial MEV bot
 │   ├── ml_pipeline.py           GAT contagion model training (1,296 lines)
 │   ├── fraud_detector.py        5-pattern fraud detection engine
@@ -197,16 +201,19 @@ low-taper-fade/
 │   ├── blockchain/              Foundry project
 │   │   ├── foundry.toml
 │   │   ├── src/
-│   │   │   ├── VulnerableLendingPool.sol   lending pool with compound interest + circuit breaker
+│   │   │   ├── VulnerableLendingPool.sol   lending pool with timestamp interest + circuit breaker
 │   │   │   ├── PerpetualFutures.sol        perpetual futures with funding rate engine
 │   │   │   ├── OptionsVault.sol            European options with Black-Scholes pricing
 │   │   │   ├── FlashLoanExploit.sol        5-step flash loan attack
 │   │   │   ├── IdentityRegistry.sol        RBAC / KYC with 8 roles
 │   │   │   ├── CreditScoring.sol           on-chain credit scoring (0–1000)
 │   │   │   ├── PrivateOrderRouter.sol      commit-reveal + ZK verification
+│   │   │   ├── ZKSoulboundToken.sol        non-transferable ERC-721 via ZK proof
+│   │   │   ├── GovernanceDAO.sol           minimal governance with attack surfaces
+│   │   │   ├── GovernanceToken.sol         ERC-20 voting token for DAO
 │   │   │   └── Groth16Verifier.sol         auto-generated BN254 verifier
 │   │   ├── test/
-│   │   │   ├── VulnerableLendingPool.t.sol compound interest, circuit breaker, credit scoring
+│   │   │   ├── VulnerableLendingPool.t.sol timestamp interest, HF normalization, flash loan CB
 │   │   │   ├── PerpetualFutures.t.sol      funding rate, liquidation, mark price
 │   │   │   ├── OptionsVault.t.sol          Black-Scholes, Greeks, settlement
 │   │   │   └── IdentityRegistry.t.sol      RBAC, KYC, role management
@@ -272,7 +279,7 @@ The simulation engine (`simulation_engine.py`) runs a three-layer pipeline, orch
 
 Replays historical Uniswap V3 swap events through a **Rust-native `AMMPool`** compiled via PyO3. Each swap computes execution price and slippage using the concentrated-liquidity invariant ($x \cdot y = L^2$) with **multi-tick crossing** via a BTreeMap-indexed tick registry.
 
-- **Data**: Lazy Polars scan of `data_output/uniswap/swaps/*.parquet` (configurable, up to 500,000 rows)
+- **Data**: Lazy Polars scan of `data_output/uniswap/swaps/*.parquet` (configurable, up to 5,000,000 rows — default 10,000 for fast demo)
 - **Liquidity**: Read from parquet pool metadata; falls back to `DEFAULT_LIQUIDITY = 1e12` when absent
 - **Parallelism**: `multiprocessing.Pool` with configurable worker count
 - **Threshold**: Slippage breaches above `SLIPPAGE_THRESHOLD = 15.0%` are forwarded to Layer 2
@@ -317,19 +324,27 @@ This replaces the classic V2 formula $1 - \frac{2\sqrt{r}}{1+r}$ with a proper c
 
 Each slippage breach spawns a real Web3 transaction pipeline against an **Anvil ephemeral fork**:
 
-1. Deploy the full contract stack (`IdentityRegistry` → `CreditScoring` → `VulnerableLendingPool` → `FlashLoanExploit` → ZK contracts)
+1. Deploy the full contract stack (`IdentityRegistry` → `CreditScoring` → `VulnerableLendingPool` → `FlashLoanExploit` → ZK contracts → `ZKSoulboundToken` → `GovernanceDAO`)
 2. Bootstrap a victim with KYC, deposit, collateral, and borrow
 3. **Crash the oracle** to `breach.slippage_pct`% of original price
 4. Attempt liquidation and measure health factor, gas usage, time-to-drain
 5. **Restore oracle** before re-establishing the position
-6. Record credit events on-chain and advance `BLOCK_ADVANCE_PER_BREACH = 200` blocks for compound interest accrual
+6. Record credit events on-chain and advance `TIME_ADVANCE_PER_BREACH = 2400` seconds for compound interest accrual
 7. Query `utilizationRate()` and `currentInterestRate()` for interest snapshots
 
-**Compound Interest**: The lending pool uses a Solidity `rpow()` exponentiation (PRBMath-style) to compute continuous compound interest per block, replacing the prior linear approximation:
+**Timestamp-Based Interest**: The lending pool uses `block.timestamp` for interest accrual (instead of `block.number`), making APY calculations deterministic regardless of Anvil block speed:
 
-$$debt_{new} = debt_{old} \times \left(1 + \frac{r}{blocks\_per\_year}\right)^{\Delta blocks}$$
+$$debt_{new} = debt_{old} \times \left(1 + \frac{r}{seconds\_per\_year}\right)^{\Delta t}$$
 
-**Circuit Breaker**: When utilization exceeds 95%, the pool enters a frozen state, halting new borrows and recording the triggering block for the simulation response.
+where $\Delta t = block.timestamp_{now} - lastInterestTimestamp$ and $seconds\_per\_year = 31{,}536{,}000$.
+
+**Normalized Health Factor**: Health factor is normalized against the collateral factor so that `HF < 1.0` **always** means liquidatable:
+
+$$HF = \frac{collateralValue \times 100}{debt \times collateralFactor}$$
+
+At `collateralFactor = 150%`, a position with `collateral = 1.2 × debt` yields `HF = 0.8` (underwater), correctly triggering liquidation.
+
+**Circuit Breaker**: Intra-block flash loan protection tracks `_blockStartLiquidity` per block. When utilization exceeds 95%, the pool enters a frozen state. Flash loans now temporarily reduce `totalPoolLiquidity` before the circuit breaker check, preventing same-block bypass.
 
 **Parallelism**: `ThreadPoolExecutor` with configurable `crash_workers`
 
@@ -339,9 +354,11 @@ After layers 1 and 2 complete, the engine runs post-hoc analysis:
 
 - **Fraud Detection**: Ingests all swap events, oracle updates, and LP mint/burn data into `FraudDetector`
 - **Credit Scoring**: Merges per-batch `CreditScoringEngine` summaries across all crash test batches
-- **Anomaly Detection**: Feeds events through `AnomalyDetectionEngine` (wash trading, flash loan, price manipulation)
+- **Anomaly Detection**: Feeds events through `AnomalyDetectionEngine` (IsolationForest, wash trading, flash loan, price manipulation) with per-event scatter plot data
 - **Impermanent Loss**: Computes V3 concentrated-liquidity IL from the pool's tick range using `concentrated_position_value()`
 - **ZK Credit Proofs**: For each credit-scored participant, generates a Groth16 proof attesting their tier (AAA/AA/A/BBB/BB/B) without revealing the raw score
+- **L2 Sequencer Downtime**: Simulates oracle staleness during sequencer outages and estimates cascading liquidation impact
+- **Governance Attack Modeling**: Models flash-loan vote hijacking and short-window surprise proposal attacks
 
 ### Agent Archetypes
 
@@ -368,19 +385,22 @@ This models cascading failures where distress in one protocol propagates through
 
 ## Smart Contracts
 
-Eight Solidity contracts deployed to Anvil for simulation:
+Eight Solidity contracts deployed to Anvil for simulation (plus three new governance/identity contracts):
 
 ### VulnerableLendingPool.sol
 
 Collateralized lending market with **intentional vulnerabilities** for adversarial testing:
 
-- **Compound Interest Model**: Uses `rpow()` (PRBMath exponentiation-by-squaring) for continuous compounding:
+- **Timestamp-Based Interest**: Uses `rpow()` (PRBMath exponentiation-by-squaring) for continuous compounding based on `block.timestamp`:
   - Base rate + slope model below optimal utilization, jump rate above
-  - Per-block compounding: $debt \times rpow(1 + r_{block}, \Delta blocks, 10^{18})$
+  - Time-based: $debt \times rpow(1 + r_{second}, \Delta t, 10^{18})$ where $\Delta t$ is in seconds
+  - `SECONDS_PER_YEAR = 31,536,000` for deterministic APY regardless of block speed
   - Configurable: `baseInterestRate`, `slopeRate`, `optimalUtilization`, `jumpMultiplier`
-- **Circuit Breaker**: Automatically freezes pool when utilization exceeds 95%
-  - `circuitBreakerTriggered` flag, `circuitBreakerBlock` recorded
-  - Blocks all new borrows while active
+- **Normalized Health Factor**: `HF = (collateralValue × 100) / (debt × collateralFactor)` — HF < 1.0 **always** means liquidatable
+- **Circuit Breaker**: Intra-block flash loan protection via `_blockStartLiquidity`
+  - Tracks per-block liquidity snapshots to detect within-block manipulation
+  - Flash loans temporarily reduce `totalPoolLiquidity` before CB check
+  - `circuitBreakerTriggered` flag, blocks all new borrows while active
 - **Credit Scoring Integration**: Optional `CreditScoring` contract reference
   - Borrow amounts scaled by `borrowMultiplier` based on participant credit score
   - Credit events (`recordBorrow`, `recordRepayment`, `recordLiquidation`) recorded on-chain
@@ -475,6 +495,33 @@ Phase 2: revealAndExecute(orderSize, salt, proof)
 ### Groth16Verifier.sol
 
 Auto-generated by snarkjs. BN254 elliptic curve pairing for on-chain Groth16 proof verification. Contains hardcoded verification key constants (alpha, beta, gamma, delta, IC points).
+
+### ZKSoulboundToken.sol
+
+Non-transferable ERC-721 (Soulbound Token) minted only upon successful zero-knowledge proof verification:
+
+- **SBT Model**: Overrides `_update()` to block all transfers — tokens are permanently bound to the minting address
+- **ZK-Gated Minting**: `mint()` requires a valid Groth16 proof via the deployed `Groth16Verifier`
+- **Commitment Tracking**: Stores Poseidon hash commitment on-chain (no plaintext credit data)
+- **Replay Protection**: Tracks used commitments to prevent proof reuse
+- **Re-Minting**: Existing SBT is burned and replaced when a new proof is submitted
+- **Revocation**: Admin can revoke SBTs (e.g., KYC expiry)
+- **Events**: `SBTMinted`, `SBTRevoked`
+
+### GovernanceDAO.sol
+
+Minimal on-chain governance with **deliberately exposed attack surfaces** for simulation:
+
+- **Flash-Loan Voting** (vulnerability): No snapshot — token balance at vote-time determines weight
+- **Short Voting Period** (vulnerability): `VOTING_PERIOD = 10` seconds — proposals pass before community reacts
+- **No Quorum** (vulnerability): A single large balance can pass any proposal
+- **No Timelock** (vulnerability): Proposals execute immediately after passing
+- **Proposal Lifecycle**: Create → Vote → Finalize → Execute
+- **Events**: `ProposalCreated`, `Voted`, `ProposalExecuted`, `ParameterChanged`
+
+### GovernanceToken.sol
+
+Simple ERC-20 governance token with owner-controlled minting. Initial supply of 1M GOV tokens.
 
 ---
 
@@ -639,7 +686,7 @@ for round in 1..MAX_ROUNDS:
     4. Evaluate  → log results, feed back to LLM for next round
 ```
 
-**Model**: `openai/gpt-oss-120b` via LiteLLM (supports Groq / OpenAI backends)
+**Model**: `groq/llama-3.1-8b-instant` via LiteLLM (configurable — supports Groq / OpenAI backends)
 
 ---
 
@@ -875,10 +922,10 @@ cd frontend && npm run build
 ## Running Tests
 
 ```bash
-# All tests (67 Solidity + 52 Python + 18 Rust = 137 total)
+# All tests (71 Solidity + 52 Python + 18 Rust = 141 total)
 ./scripts/run-tests.sh
 
-# Solidity (67 tests — lending pool, perpetual futures, options vault, identity registry)
+# Solidity (71 tests — lending pool, perpetual futures, options vault, identity registry)
 cd backend/blockchain && forge test -vv
 
 # Python (52 tests — simulation engine, ML pipeline, new features)
@@ -895,7 +942,7 @@ cd backend && conda run -n rust_eze_sim python zk_prover.py
 
 | Suite | Count | Coverage |
 |:---|:---|:---|
-| `VulnerableLendingPool.t.sol` | 13+ | Compound interest (`rpow`), circuit breaker, credit scoring integration, partial/full liquidation, flash loans |
+| `VulnerableLendingPool.t.sol` | 26 | Timestamp interest (`vm.warp`), normalized HF, intra-block circuit breaker, flash loan CB bypass, partial/full liquidation |
 | `PerpetualFutures.t.sol` | 15+ | Position open/close, funding rate, mark price, liquidation, leverage limits |
 | `OptionsVault.t.sol` | 15+ | Black-Scholes pricing, delta, settlement, call/put parity, volatility updates |
 | `IdentityRegistry.t.sol` | 8 | RBAC, KYC, role assignment, multi-role management |

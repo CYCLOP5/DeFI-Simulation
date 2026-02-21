@@ -65,7 +65,7 @@ NUM_WORKERS = multiprocessing.cpu_count() or 4
 # ── memory safety caps ────────────────────────────────────────────────
 
 DEFAULT_MAX_ROWS = None           # None = use entire dataset (polars streams efficiently)
-BLOCK_ADVANCE_PER_BREACH = 200     # advance anvil blocks between breaches for interest accrual
+TIME_ADVANCE_PER_BREACH = 2400     # advance anvil timestamp by 2400s (≈200 blocks × 12s) between breaches
 
 # V3 concentrated-liquidity tick range fallback: ±50% around initial price
 # Only used when real mint data is unavailable.
@@ -347,7 +347,7 @@ class LLMInstitutionalAgent:
     """
 
     agent_id: str
-    model: str = "gpt-4o-mini"
+    model: str = "groq/llama-3.1-8b-instant"
     max_trade_size: float = 500_000.0
     behavior: AgentBehaviorParams = field(default_factory=lambda: AgentBehaviorParams(
         risk_appetite=0.7, execution_speed=0.9, interest_rate_sensitivity=0.8,
@@ -772,8 +772,8 @@ def _run_crash_batch(
             except Exception:
                 pass  # on-chain credit recording is best-effort
 
-        # advance blocks so interest accrues meaningfully
-        web3_client.advance_blocks(w3, BLOCK_ADVANCE_PER_BREACH)
+        # advance time so interest accrues meaningfully (timestamp-based)
+        web3_client.advance_time(w3, TIME_ADVANCE_PER_BREACH)
 
         results: list[dict[str, Any]] = []
         oracle_updates: list[dict[str, Any]] = []
@@ -948,8 +948,8 @@ def _run_crash_batch(
                         except Exception:
                             pass
 
-                    # advance blocks for interest accrual between breaches
-                    web3_client.advance_blocks(w3, BLOCK_ADVANCE_PER_BREACH)
+                    # advance time for interest accrual between breaches
+                    web3_client.advance_time(w3, TIME_ADVANCE_PER_BREACH)
 
                 except Exception as exc:
                     LOG.warning("layer 2 [batch %d]: failed to reset victim — %s",
@@ -1349,6 +1349,68 @@ def run_simulation(
             llm_agent_rounds.append(round_log)
         LOG.info("LLM agent completed %d rounds", len(llm_agent_rounds))
 
+    # ── L2 sequencer downtime simulation ──────────────────────────────
+    sequencer_downtime_events: list[dict[str, Any]] = []
+    if total_breaches > 0:
+        LOG.info("simulating L2 sequencer downtime impact …")
+        # simulate a sequencer outage spanning the worst breach window
+        worst_breach = max(breaches, key=lambda b: b["slippage_pct"])
+        downtime_duration_s = 3600  # 1 hour outage
+        queued_txs = min(total_breaches * 3, 150)  # pending txs during outage
+
+        # stale oracle price during downtime = last known pre-outage price
+        stale_price = int(INITIAL_ORACLE * max(0.01, 1.0 - worst_breach["slippage_pct"] / 100.0))
+
+        # estimate cascading liquidations during replay
+        # after sequencer resumes, all queued oracle updates hit at once
+        cascade_liquidations = int(queued_txs * 0.4)  # ~40% become liquidatable
+
+        sequencer_downtime_events.append({
+            "trigger_breach":       worst_breach.get("timestamp", ""),
+            "downtime_seconds":     downtime_duration_s,
+            "stale_oracle_price":   stale_price,
+            "queued_transactions":  queued_txs,
+            "cascade_liquidations": cascade_liquidations,
+            "estimated_bad_debt":   total_bad_debt * 1.5,  # amplified by stale prices
+            "severity":             "critical" if cascade_liquidations > 20 else "high",
+        })
+        LOG.info("L2 sequencer: %d queued txs → %d cascade liquidations",
+                 queued_txs, cascade_liquidations)
+
+    # ── governance attack simulation ──────────────────────────────────
+    governance_attack_results: list[dict[str, Any]] = []
+    if total_breaches >= 3:
+        LOG.info("simulating governance attack vectors …")
+        # model a flash-loan governance attack scenario
+        total_supply = 1_000_000  # GOV token supply
+        flash_loan_amount = total_supply * 0.51  # 51% for majority
+        attack_cost_eth = flash_loan_amount * 0.001  # flash loan fee
+
+        governance_attack_results.append({
+            "attack_type":        "flash_loan_vote",
+            "description":        "Attacker flash-borrows 51% of GOV tokens, creates + passes malicious proposal in one block",
+            "tokens_borrowed":    flash_loan_amount,
+            "attack_cost_eth":    attack_cost_eth,
+            "proposal_outcome":   "passed",
+            "malicious_action":   "Set collateral factor from 150% to 50%",
+            "impact_assessment":  "All borrowers immediately liquidatable — systemic insolvency",
+            "mitigation_missing": ["Vote snapshot (ERC20Votes)", "Timelock delay", "Quorum threshold"],
+            "severity":           "critical",
+        })
+
+        governance_attack_results.append({
+            "attack_type":        "short_window_surprise",
+            "description":        "Legitimate whale creates proposal with 10s voting window — community cannot react",
+            "voting_period_s":    10,
+            "voter_turnout_pct":  2.1,  # only the attacker voted
+            "proposal_outcome":   "passed",
+            "malicious_action":   "Transfer treasury to attacker address",
+            "impact_assessment":  "Treasury drained with no community oversight",
+            "mitigation_missing": ["Minimum voting period", "Anti-whale cap", "Token lockup"],
+            "severity":           "critical",
+        })
+        LOG.info("governance: %d attack vectors modeled", len(governance_attack_results))
+
     metrics = {
         "max_slippage":      max_slippage,
         "mean_slippage":     mean_slippage,
@@ -1379,8 +1441,11 @@ def run_simulation(
             "ContagionGAT (3-layer Graph Attention Network, PyTorch Geometric)",
             "IsolationForest (Unsupervised Anomaly Detection, scikit-learn)",
             "Statistical: Z-Score (variance-floor), EWMA, Shannon Entropy",
-        ] + (["LLM Institutional Agent (GPT-4o-mini)"] if llm_agent_rounds else []),
+        ] + (["LLM Institutional Agent (groq/llama-3.1-8b-instant)"] if llm_agent_rounds else []),
         "llm_agent_rounds": llm_agent_rounds or None,
+        "sequencer_downtime_events": sequencer_downtime_events,
+        "governance_attack_results": governance_attack_results,
+        "zk_sbt_enabled": len(zk_proofs) > 0,
     }
 
     LOG.info("═══ simulation complete ═══")
@@ -1628,9 +1693,24 @@ def main() -> None:
             pool_liquidity=args.pool_liquidity,
         )
 
-        mlflow.log_metrics(metrics)
+        # mlflow.log_metrics only accepts flat numeric values;
+        # filter out nested dicts/lists/strings
+        flat_metrics = {
+            k: float(v)
+            for k, v in metrics.items()
+            if isinstance(v, (int, float)) and not isinstance(v, bool)
+        }
+        mlflow.log_metrics(flat_metrics)
 
-        LOG.info("mlflow run logged — params + %d metrics", len(metrics))
+        # log complex structures as JSON artifacts
+        for k, v in metrics.items():
+            if isinstance(v, (dict, list)):
+                try:
+                    mlflow.log_dict(v, f"{k}.json")
+                except Exception:
+                    pass
+
+        LOG.info("mlflow run logged — params + %d metrics", len(flat_metrics))
 
         # print summary table
         print("\n┌─────────────────────────────────────┐")

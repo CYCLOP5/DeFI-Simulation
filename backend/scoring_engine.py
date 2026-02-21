@@ -62,8 +62,9 @@ class CreditScoringEngine:
             p.total_borrows += event["amount"]
         elif event_type == "repay":
             p.total_repays += event["amount"]
-            # repayment boosts score slightly
-            p.credit_score = min(1.0, p.credit_score + 0.05)
+            # note: score is fully recalculated in _recalculate_score below,
+            # so per-event bonuses would be overwritten — repayment reward
+            # is handled via the repay_ratio check in _recalculate_score
         elif event_type == "liquidation":
             # the user got liquidated
             p.liquidations_suffered += 1
@@ -218,16 +219,40 @@ class AnomalyDetectionEngine:
         return None
 
     def get_ml_summary(self) -> dict[str, Any]:
-        """Return summary statistics for the ML anomaly layer."""
-        scores = self._ml_anomaly_scores
+        """Return summary statistics for the ML anomaly layer.
+
+        Includes per-event score data for frontend scatter plot visualization.
+        """
+        raw_scores = self._ml_anomaly_scores
+        anomaly_threshold = -0.3
+
+        # build per-event score array for the frontend scatter plot
+        # each entry: { amount, score, label } where label = 1 (normal) or -1 (anomaly)
+        score_points: list[dict] = []
+        for i, s in enumerate(raw_scores[-500:]):  # cap at 500 for payload size
+            # retrieve the corresponding event amount from _ml_buffer if available
+            amount = 0.0
+            buf_idx = len(raw_scores) - len(raw_scores[-500:]) + i
+            if buf_idx < len(self._ml_buffer):
+                amount = abs(self._ml_buffer[buf_idx])
+            score_points.append({
+                "amount": amount,
+                "score": float(s),
+                "label": -1 if s < anomaly_threshold else 1,
+            })
+
         return {
             "model": "IsolationForest" if _HAS_SKLEARN else "unavailable",
             "fitted": self._ml_fitted,
             "warmup_size": self._warmup_size,
-            "events_scored": len(scores),
-            "mean_score": float(np.mean(scores)) if scores else 0.0,
-            "min_score": float(min(scores)) if scores else 0.0,
-            "anomalies_detected": sum(1 for s in scores if s < -0.3),
+            "total_scored": len(raw_scores),
+            "events_scored": len(raw_scores),
+            "mean_score": float(np.mean(raw_scores)) if raw_scores else 0.0,
+            "min_score": float(min(raw_scores)) if raw_scores else 0.0,
+            "anomaly_count": sum(1 for s in raw_scores if s < anomaly_threshold),
+            "anomalies_detected": sum(1 for s in raw_scores if s < anomaly_threshold),
+            "contamination": 0.05,
+            "scores": score_points,
         }
 
     def _check_wash_trading(self, current_swap: dict[str, Any]) -> dict[str, Any] | None:

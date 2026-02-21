@@ -168,7 +168,7 @@ export default function Simulation() {
   const [llmRounds, setLlmRounds] = useState(5);
   const [poolPrice, setPoolPrice] = useState(2000);
   const [poolLiquidity, setPoolLiquidity] = useState(1e12);
-  const [maxRows, setMaxRows] = useState(0); // 0 = "All Data"
+  const [maxRows, setMaxRows] = useState(10_000); // 10K default for fast judging
   const [selectedScenario, setSelectedScenario] = useState("");
   const [detailOpen, setDetailOpen] = useState(false);
 
@@ -454,6 +454,7 @@ export default function Simulation() {
             <Loader2 className="h-8 w-8 animate-spin text-stability-green" />
           </div>
         ) : topology ? (
+          <>
           <NetworkGraph3D
             ref={graphRef}
             graphData={topology}
@@ -488,6 +489,7 @@ export default function Simulation() {
               </div>
             </div>
           )}
+          </>
         ) : (
           <div className="flex h-full items-center justify-center text-text-muted text-sm">
             Failed to load network topology
@@ -614,16 +616,33 @@ export default function Simulation() {
             <span className="text-[10px] text-text-muted uppercase tracking-wider font-[family-name:var(--font-mono)]">
               Dataset
             </span>
-            <Slider
-              label="Swap Events"
-              value={maxRows}
-              onChange={(v) => setMaxRows(Math.round(v))}
-              min={0}
-              max={5_000_000}
-              step={50_000}
-              formatValue={(v) => v === 0 ? "All (~23.5M)" : `${(v / 1e6).toFixed(1)}M`}
-              description="How many historical swap events to replay (0 = entire dataset — slower but more accurate)"
-            />
+            <div className="grid grid-cols-3 gap-1.5">
+              {[
+                { label: "10K", value: 10_000, desc: "~30s" },
+                { label: "100K", value: 100_000, desc: "~2min" },
+                { label: "500K", value: 500_000, desc: "~8min" },
+                { label: "1M", value: 1_000_000, desc: "~15min" },
+                { label: "2M", value: 2_000_000, desc: "~30min" },
+                { label: "All", value: 0, desc: "~2hr" },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  onClick={() => setMaxRows(preset.value)}
+                  className={cn(
+                    "rounded-lg py-2 px-1 text-center transition-all text-xs font-medium",
+                    maxRows === preset.value
+                      ? "bg-neon-purple/20 text-neon-purple ring-1 ring-neon-purple/40"
+                      : "bg-white/5 text-text-muted hover:bg-white/10 hover:text-text-primary"
+                  )}
+                >
+                  <div>{preset.label}</div>
+                  <div className="text-[9px] opacity-60">{preset.desc}</div>
+                </button>
+              ))}
+            </div>
+            <p className="text-[10px] text-text-muted">
+              How many historical swap events to replay (All = ~23.5M — slower but comprehensive)
+            </p>
           </div>
 
           <div className="glass rounded-lg p-3 text-[11px] text-text-muted">

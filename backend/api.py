@@ -105,11 +105,11 @@ class SimulationRequest(BaseModel):
         gt=0,
         description="initial amm pool liquidity",
     )
-    max_rows: int = Field(
-        default=10_000,
+    max_rows: int | None = Field(
+        default=None,
         ge=1_000,
-        le=500_000,
-        description="max swap events to process (default 10k, max 500k)",
+        le=5_000_000,
+        description="max swap events to process (null = entire dataset)",
     )
 
 
@@ -168,6 +168,15 @@ class SimulationResponse(BaseModel):
     # ── bad debt / socialized loss ────────────────────────────────────
     bad_debt_total: float = 0.0
     bad_debt_events: int = 0
+
+    # ── L2 sequencer downtime simulation ──────────────────────────────
+    sequencer_downtime_events: list[dict[str, Any]] = []
+
+    # ── governance attack simulation ──────────────────────────────────
+    governance_attack_results: list[dict[str, Any]] = []
+
+    # ── ZK-SBT privacy layer ─────────────────────────────────────────
+    zk_sbt_enabled: bool = False
 
 
 class TopologyNode(BaseModel):
@@ -470,6 +479,9 @@ async def simulate(req: SimulationRequest):
         llm_agent_rounds=metrics.get("llm_agent_rounds"),
         bad_debt_total=metrics.get("bad_debt_total", 0.0),
         bad_debt_events=metrics.get("bad_debt_events", 0),
+        sequencer_downtime_events=metrics.get("sequencer_downtime_events", []),
+        governance_attack_results=metrics.get("governance_attack_results", []),
+        zk_sbt_enabled=metrics.get("zk_sbt_enabled", False),
     )
 
 

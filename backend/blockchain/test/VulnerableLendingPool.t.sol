@@ -125,13 +125,14 @@ contract VulnerableLendingPoolTest is Test {
         vm.stopPrank();
 
         // health should be fine at initial oracle price
+        // With collateralFactor=150, normalized HF at full price should be > 1e18
         uint256 healthBefore = pool.healthFactor(victim);
         assertGt(healthBefore, 1e18);
 
         // crash oracle price to near zero
         pool.updateOraclePrice(1);
 
-        // health should now be below 1e18
+        // health should now be well below 1e18 (position liquidatable)
         uint256 healthAfter = pool.healthFactor(victim);
         assertLt(healthAfter, 1e18);
 
@@ -177,6 +178,27 @@ contract VulnerableLendingPoolTest is Test {
         borrower.doFlashLoan(1 ether);
     }
 
+    // ── flash loan circuit breaker (intra-block) ─────────────────────
+
+    function test_flash_loan_triggers_circuit_breaker_on_large_borrow() public {
+        // Pool has 50 ETH from setUp. A flash loan of >30% (15 ETH) should
+        // trigger the circuit breaker even though coins are repaid in-block.
+        FlashBorrowerGood borrower = new FlashBorrowerGood(address(pool));
+        vm.deal(address(borrower), 50 ether);
+        borrower.doFlashLoan(20 ether); // 40% of pool = triggers >30% threshold
+
+        assertTrue(pool.circuitBreakerTriggered(), "flash loan should trigger circuit breaker");
+    }
+
+    function test_flash_loan_small_does_not_trigger_circuit_breaker() public {
+        // A small flash loan (<30% of pool) should NOT trigger.
+        FlashBorrowerGood borrower = new FlashBorrowerGood(address(pool));
+        vm.deal(address(borrower), 50 ether);
+        borrower.doFlashLoan(5 ether); // 10% of pool
+
+        assertFalse(pool.circuitBreakerTriggered(), "small flash loan should not trigger");
+    }
+
     // ── health factor boundary ──────────────────────────────────────
 
     function test_health_factor_no_debt_max() public {
@@ -184,6 +206,30 @@ contract VulnerableLendingPoolTest is Test {
         pool.postCollateral{value: 1 ether}();
         uint256 hf = pool.healthFactor(victim);
         assertEq(hf, type(uint256).max);
+    }
+
+    function test_health_factor_normalized_against_collateral_factor() public {
+        // With collateralFactor=150, a position at exactly 150% collateralization
+        // should have HF = 1.0 (1e18). Below 150% → HF < 1e18 (liquidatable).
+        vm.startPrank(victim);
+        pool.postCollateral{value: 10 ether}();
+        pool.borrow(3 ether);
+        vm.stopPrank();
+
+        uint256 hf = pool.healthFactor(victim);
+        // collateralValue = 10e18 * 2000e18 / 1e18 = 20000e18
+        // normalizedHF = 20000e18 * 100 * 1e18 / (3e18 * 150) = ~4444.44e18
+        // This is well above 1e18 (healthy)
+        assertGt(hf, 1e18);
+
+        // Now set oracle low enough to make it liquidatable
+        // For HF < 1e18: collateralValue * 100 < debt * collateralFactor
+        // 10e18 * newPrice / 1e18 * 100 < 3e18 * 150
+        // newPrice < 3e18 * 150 / (10 * 100) = 4.5e17
+        pool.updateOraclePrice(4e17); // 0.4 — below threshold
+
+        uint256 hfLow = pool.healthFactor(victim);
+        assertLt(hfLow, 1e18, "HF should be < 1.0 when undercollateralized");
     }
 
     receive() external payable {}
@@ -261,7 +307,7 @@ contract VulnerableLendingPoolExtendedTest is Test {
         pool.deposit{value: 100 ether}();
     }
 
-    // ── Compound Interest ────────────────────────────────────────────
+    // ── Compound Interest (timestamp-based) ──────────────────────────
 
     function test_compound_interest_greater_than_simple() public {
         // Set up identical positions in two pools
@@ -279,16 +325,33 @@ contract VulnerableLendingPoolExtendedTest is Test {
         poolSimple.borrow(10 ether);
         vm.stopPrank();
 
-        // Advance many blocks (simulate ~1 year = 2,628,000 blocks)
-        vm.roll(block.number + 500_000);
+        // Advance time by ~6 months (15,768,000 seconds) using vm.warp
+        // This is timestamp-based now — no need for vm.roll
+        vm.warp(block.timestamp + 15_768_000);
 
-        // Accrue by touching positions (repay 0 doesn't work, use borrow 0-like)
-        // Instead, read health factors which include projected interest
+        // Read health factors which include projected interest
         uint256 hfCompound = poolCompound.healthFactor(borrower);
         uint256 hfSimple = poolSimple.healthFactor(borrower);
 
         // Compound should result in more debt → lower health factor
         assertLt(hfCompound, hfSimple, "compound interest should produce lower health factor");
+    }
+
+    function test_interest_accrues_over_time() public {
+        vm.startPrank(borrower);
+        pool.postCollateral{value: 50 ether}();
+        pool.borrow(10 ether);
+        vm.stopPrank();
+
+        uint256 hfBefore = pool.healthFactor(borrower);
+
+        // Advance time by 1 year
+        vm.warp(block.timestamp + 31_536_000);
+
+        uint256 hfAfter = pool.healthFactor(borrower);
+
+        // Health factor should decrease as interest accrues
+        assertLt(hfAfter, hfBefore, "health factor should decrease over time due to interest");
     }
 
     function test_simple_interest_flag() public {
@@ -344,7 +407,7 @@ contract VulnerableLendingPoolExtendedTest is Test {
         pool.setCircuitBreakerThreshold(5000); // 50%
         assertEq(pool.circuitBreakerThresholdBps(), 5000);
 
-        // Borrower drains 40% — should NOT trigger at 50% threshold
+        // Borrower drains 35% — should NOT trigger at 50% threshold
         vm.startPrank(borrower);
         pool.postCollateral{value: 50 ether}();
         pool.borrow(35 ether); // ~35% drain
@@ -395,8 +458,6 @@ contract VulnerableLendingPoolExtendedTest is Test {
         pool.postCollateral{value: 10 ether}();
 
         // Good credit should allow more borrowing
-        // Base maxBorrow = 10 * 2000 * 100 / 150 = ~13333 ETH in oracle-scaled terms
-        // With credit boost, should be higher → at minimum, 1 ETH borrow succeeds
         pool.borrow(5 ether);
         vm.stopPrank();
 
