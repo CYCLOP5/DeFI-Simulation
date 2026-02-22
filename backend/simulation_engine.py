@@ -549,6 +549,7 @@ def _run_wind_tunnel_chunk(
     oracle_latency: float = DEFAULT_ORACLE_LATENCY,
     slippage_threshold: float = SLIPPAGE_THRESHOLD,
     attack_type: str | None = None,
+    liquidity_factor: float = 1.0,
 ) -> list[dict[str, Any]]:
     """replay a chunk of historical swaps through the rust amm core.
 
@@ -590,6 +591,14 @@ def _run_wind_tunnel_chunk(
     # a 50M attack_volume with 1M default → top 10% of swaps get 50× size
     attack_multiplier = max(1.0, attack_volume / DEFAULT_ATTACK_VOLUME)
 
+    # ── base amount scaling for thin-liquidity presets ───────────────
+    # when pool liquidity is scaled down (e.g. 0.01× for oracle attacks),
+    # historical swap amounts must also scale down by the same factor.
+    # otherwise real-world $50K swaps overwhelm the thin simulation pool.
+    # the attack-specific injections (predator, oracle-attacker) use
+    # attack_volume directly and are NOT affected by this base scaling.
+    base_amount_scale = min(1.0, liquidity_factor)  # never scale UP
+
     # ── oracle_latency → stale-price EMA lag ──────────────────────────
     # α controls how fast the reference price tracks the pool price.
     # larger oracle_latency → smaller α → slower reference update →
@@ -612,8 +621,18 @@ def _run_wind_tunnel_chunk(
     # track oracle divergence events for fraud detector (Layer 1 synthetic)
     oracle_event_counter = 0
 
+    # cooldown counters — prevent predator / oracle-attacker from firing
+    # on every single event, which causes unrealistic cascading.
+    _predator_cooldown = 0      # events until predator can fire again
+    _oracle_atk_cooldown = 0    # events until oracle-attacker can fire again
+    PREDATOR_COOLDOWN_EVENTS = 30
+    ORACLE_ATK_COOLDOWN_EVENTS = 50
+
     rng = random.Random(hash(multiprocessing.current_process().name))
-    retail = RetailAgent(agent_id="retail-bg", max_trade_size=5_000.0)
+    retail = RetailAgent(
+        agent_id="retail-bg",
+        max_trade_size=5_000.0 * max(base_amount_scale, 0.01),  # scale with pool
+    )
     predator = PredatoryLiquidator(
         agent_id="predator",
         attack_volume=attack_volume,
@@ -621,7 +640,10 @@ def _run_wind_tunnel_chunk(
     )
     arb_bot = ArbitrageBot(agent_id="arb-bot")
     mev_actor = MEVActor(agent_id="mev-searcher")
-    jit_lp = JITLiquidityProvider(agent_id="jit-lp")
+    jit_lp = JITLiquidityProvider(
+        agent_id="jit-lp",
+        threshold=100_000.0 * max(base_amount_scale, 0.01),  # scale with pool
+    )
 
     # secondary contagion pool (if edges provided)
     contagion_pool: AMMPool | None = None
@@ -649,7 +671,18 @@ def _run_wind_tunnel_chunk(
 
     results: list[dict[str, Any]] = []
 
-    for row in rows:
+    # ── flash loan burst schedule ────────────────────────────────────
+    # flash loans are single-block concentrated dumps, not gradual flow.
+    # pre-compute 3–5 evenly spaced indices where the attacker injects a
+    # massive trade worth 20–35% of attack_volume each.  between bursts,
+    # normal (scaled) retail flow provides realistic background.
+    _flash_burst_indices: set[int] = set()
+    if attack_type == ATTACK_TYPE_FLASH_LOAN_DRAIN and len(rows) > 0:
+        n_bursts = rng.randint(3, 5)
+        spacing = max(1, len(rows) // (n_bursts + 1))
+        _flash_burst_indices = {spacing * (i + 1) for i in range(n_bursts)}
+
+    for row_idx, row in enumerate(rows):
         # ── memory safety: stop generating events if we hit the cap ──
         if len(results) >= MAX_EVENTS_PER_WORKER:
             break
@@ -663,34 +696,58 @@ def _run_wind_tunnel_chunk(
         if amount_in <= 0:
             continue
 
+        # ── base amount scaling for thin-liquidity presets ───────────
+        # scale historical swap amounts proportional to pool liquidity
+        # so a $50K trade against a 0.01× pool becomes $500, keeping
+        # per-trade impact realistic.  attack injections bypass this.
+        amount_in *= base_amount_scale
+        if amount_in <= 0:
+            continue
+
         # ── attack-type-specific swap scaling ─────────────────────────
         if attack_type == ATTACK_TYPE_ORACLE_MANIPULATION:
-            # oracle manipulation: full amplification on ALL swaps
-            # (persistent pressure) + strong directional bias to push
-            # the pool price away from the stale oracle reference.
-            # at $5M attack / $1M default = 5× multiplier, applied at 1.5×
-            # boost so the $5M actually moves the (now thinner) pool hard.
-            amount_in *= max(1.0, attack_multiplier * 1.5)
-            # first 70% of events: 100% sell pressure (attacker pushes price)
-            # last 30%: mixed (attacker partially unwinds / exit trades)
-            event_progress = len(results) / max(len(rows), 1)
-            if event_progress < 0.70:
-                zero_for_one = True   # pure directional pressure
-            elif rng.random() < 0.50:
-                zero_for_one = True   # still biased but weaker
+            # oracle manipulation: does NOT amplify every historical swap.
+            # instead, historical flow replays at natural (scaled) size,
+            # and every ~40 swaps the attacker injects a large targeted
+            # directional trade worth 5–10% of attack_volume.
+            # this models the real attack: normal market flow + periodic
+            # deliberate price pushes against the stale oracle.
+            if oracle_event_counter > 0 and oracle_event_counter % 40 == 0:
+                # attacker injection: overrides the historical amount
+                amount_in = attack_volume * rng.uniform(0.05, 0.12)
+                zero_for_one = True  # directional pressure
+            else:
+                # mild stress amplification on normal flow (1.0–1.5×)
+                amount_in *= rng.uniform(1.0, 1.5)
+                # slight sell bias during attack (60/40 instead of 50/50)
+                if rng.random() < 0.60:
+                    zero_for_one = True
+        elif attack_type == ATTACK_TYPE_FLASH_LOAN_DRAIN:
+            # flash loan: concentrated single-block dumps, not gradual.
+            # at scheduled burst indices, the attacker dumps 20-35% of the
+            # full attack_volume in one shot (bypasses base_amount_scale).
+            # between bursts, normal retail flow at scaled size continues.
+            if row_idx in _flash_burst_indices:
+                # burst trade: massive directional dump
+                amount_in = attack_volume * rng.uniform(0.20, 0.35)
+                zero_for_one = True  # sell pressure
+            else:
+                # normal retail flow — no amplification, just scaled base
+                pass
         elif attack_type == ATTACK_TYPE_SANDWICH:
             # sandwich: mild volume scaling — timing is the exploit vector
             if attack_multiplier > 1.0:
                 amount_in *= max(1.0, attack_multiplier * 0.3)
         else:
-            # flash_loan_drain, agentic_whale, etc.: top-10% amplification
-            if attack_multiplier > 1.0 and amount_in >= scale_threshold:
+            # agentic_whale, high_liquidity, default: top-10% amplification
+            if attack_multiplier > 1.0 and amount_in >= scale_threshold * base_amount_scale:
                 amount_in *= attack_multiplier
 
         # ── MEV sandwich frontrun ─────────────────────────────────────
         f_amt, b_amt, f_zfo = 0.0, 0.0, False
         mev_share_rebate = 0.0
-        if amount_in > 50_000.0:
+        mev_threshold = 50_000.0 * max(base_amount_scale, 0.01)
+        if amount_in > mev_threshold:
             if mev_actor.mev_share_enabled:
                 # MEV-Share: backrun only, no frontrun sandwich
                 br_amt, bid = mev_actor.generate_backrun_bid(amount_in, zero_for_one)
@@ -787,8 +844,17 @@ def _run_wind_tunnel_chunk(
                 "breach":           r_slip >= slippage_threshold,
             })
 
-        # ── predatory pressure (inject after every breach) ────────────
-        if slippage_pct >= slippage_threshold * predator_fraction:
+        # ── predatory pressure (with cooldown) ─────────────────────
+        # predator fires when slippage exceeds the trigger fraction,
+        # but only after its cooldown has expired.  without cooldown,
+        # the predator fires on every single event once the pool is
+        # stressed, causing unrealistic cascade (every event → $7.5M
+        # dump → 373% slippage).
+        if _predator_cooldown > 0:
+            _predator_cooldown -= 1
+        if (slippage_pct >= slippage_threshold * predator_fraction
+                and _predator_cooldown <= 0):
+            _predator_cooldown = PREDATOR_COOLDOWN_EVENTS
             p_amt, p_zfo = predator.generate_attack()
             p_out, p_ep, p_slip = pool.execute_swap(p_amt, p_zfo)
             results.append({
@@ -874,11 +940,16 @@ def _run_wind_tunnel_chunk(
         # ── oracle-attacker second push (oracle manipulation only) ────
         # When slippage breaches predator threshold during oracle attacks,
         # inject a deliberate directional swap modeling the attacker's
-        # second push against the stale oracle.
+        # second push against the stale oracle.  Cooldown prevents the
+        # attacker from firing 2000× and crashing the pool to zero.
+        if _oracle_atk_cooldown > 0:
+            _oracle_atk_cooldown -= 1
         if (attack_type == ATTACK_TYPE_ORACLE_MANIPULATION
                 and slippage_pct >= slippage_threshold * predator_fraction
+                and _oracle_atk_cooldown <= 0
                 and len(results) < MAX_EVENTS_PER_WORKER):
-            oa_amt = attack_volume * 0.5
+            _oracle_atk_cooldown = ORACLE_ATK_COOLDOWN_EVENTS
+            oa_amt = attack_volume * 0.1  # 10% of budget per push
             oa_out, oa_ep, oa_slip = pool.execute_swap(oa_amt, True)
             results.append({
                 "timestamp":        row.get("timestamp", ""),
@@ -1417,7 +1488,7 @@ def run_simulation(
 
     args = [
         (chunk, pool_params, attack_volume, contagion_edges or None,
-         oracle_latency, slippage_threshold, attack_type)
+         oracle_latency, slippage_threshold, attack_type, liq_factor)
         for chunk in chunks
     ]
 
