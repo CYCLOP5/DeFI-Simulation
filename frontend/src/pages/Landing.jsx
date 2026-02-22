@@ -194,7 +194,7 @@ export default function Landing() {
           </FadeUp>
           <FadeUp delay={0.1}>
             <h2 className="font-[family-name:var(--font-display)] text-4xl sm:text-5xl font-bold mb-16 leading-tight">
-              Ten Pillars of
+              Twelve Pillars of
               <br />
               <span className="text-transparent bg-clip-text bg-gradient-to-r from-stability-green to-data-blue">
                 DeFi Intelligence
@@ -272,6 +272,20 @@ export default function Landing() {
               description="LLM-powered DeFi risk analysis assistant that contextualises simulation results, explains contagion pathways, and answers protocol-specific queries."
               color="blue"
               delay={0.9}
+            />
+            <FeatureCard
+              icon={Shield}
+              title="Governance Attack Sim"
+              description="Simulates hostile governance proposals, flash-loan vote buying, and L2 sequencer downtime — surfaces cascade liquidations and queued TX impact."
+              color="red"
+              delay={1.0}
+            />
+            <FeatureCard
+              icon={TrendingDown}
+              title="Derivatives Pricing"
+              description="Black-Scholes options pricing and perpetual futures with hourly funding rates, 20× leverage, and maintenance margin liquidation engine."
+              color="purple"
+              delay={1.1}
             />
           </div>
         </div>

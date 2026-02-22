@@ -97,7 +97,7 @@ const STEPS = [
     params: [
       {
         name: "max_rows",
-        desc: "Maximum swap events to process (1,000–5,000,000). Default: 500K. Higher values give richer statistical coverage but use more RAM.",
+        desc: "Maximum swap events to process (1,000–100,000). Default: 2K. Presets range from 1K (~5s) to 100K (~12min). Higher values give richer statistical coverage but use more RAM.",
       },
       {
         name: "crash_workers",
@@ -109,7 +109,7 @@ const STEPS = [
       },
     ],
     watch:
-      "Start with 10K rows for quick iteration, then scale to 500K–2M for production-grade results. Monitor system memory if going above 2M rows. The Benchmarking page defaults to 50K for fast comparisons.",
+      "Start with 2K rows for quick iteration (~10s), then scale to 10K–50K for richer coverage. The 100K preset gives near-production results but takes ~12min. The Benchmarking page uses pre-computed results for instant comparison.",
   },
 ];
 

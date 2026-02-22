@@ -13,6 +13,7 @@ import {
   ChevronRight,
   Bot,
   FileText,
+  ShieldCheck,
 } from "lucide-react";
 import GlassPanel from "../components/GlassPanel";
 import MetricCard from "../components/MetricCard";
@@ -173,7 +174,7 @@ export default function Simulation() {
   const [llmRounds, setLlmRounds] = useState(5);
   const [poolPrice, setPoolPrice] = useState(2000);
   const [poolLiquidity, setPoolLiquidity] = useState(1e12);
-  const [maxRows, setMaxRows] = useState(10_000); // 10K default for fast judging
+  const [maxRows, setMaxRows] = useState(2_000); // 2K default — safe for RAM
   const [selectedScenario, setSelectedScenario] = useState("");
   const [detailOpen, setDetailOpen] = useState(false);
 
@@ -623,12 +624,12 @@ export default function Simulation() {
             </span>
             <div className="grid grid-cols-3 gap-1.5">
               {[
-                { label: "10K", value: 10_000, desc: "~30s" },
-                { label: "100K", value: 100_000, desc: "~2min" },
-                { label: "500K", value: 500_000, desc: "~8min" },
-                { label: "1M", value: 1_000_000, desc: "~15min" },
-                { label: "2M", value: 2_000_000, desc: "~30min" },
-                { label: "All", value: 0, desc: "~2hr" },
+                { label: "1K", value: 1_000, desc: "~5s" },
+                { label: "2K", value: 2_000, desc: "~10s" },
+                { label: "5K", value: 5_000, desc: "~20s" },
+                { label: "10K", value: 10_000, desc: "~45s" },
+                { label: "50K", value: 50_000, desc: "~5min" },
+                { label: "100K", value: 100_000, desc: "~12min" },
               ].map((preset) => (
                 <button
                   key={preset.label}
@@ -646,7 +647,7 @@ export default function Simulation() {
               ))}
             </div>
             <p className="text-[10px] text-text-muted">
-              How many historical swap events to replay (All = ~23.5M — slower but comprehensive)
+              How many historical swap events to replay (larger = slower but more comprehensive)
             </p>
           </div>
 
@@ -981,11 +982,20 @@ export default function Simulation() {
                     )}
 
                     {/* Credit Scores */}
-                    {(results.credit_scores?.profiles?.length > 0 || Object.keys(results.credit_scores || {}).length > 0) && (
+                    {(results.credit_scores?.profiles?.length > 0 || Object.keys(results.credit_scores || {}).length > 0) && (() => {
+                      const zkVerifiedSet = new Set(
+                        (results.zk_credit_proofs || []).filter(p => p.verified).map(p => p.address)
+                      );
+                      return (
                       <div>
                         <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-stability-green uppercase tracking-wider mb-2">
                           <TrendingDown className="w-3 h-3" />
                           Dynamic Credit Scores
+                          {results.zk_sbt_enabled && (
+                            <span className="ml-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-stability-green/10 border border-stability-green/30 text-stability-green text-[8px] font-bold">
+                              <ShieldCheck className="w-2.5 h-2.5" /> ZK-SBT
+                            </span>
+                          )}
                           {results.credit_scores?.avg_score != null && (
                             <span className="text-text-muted ml-auto">avg: {Math.round(results.credit_scores.avg_score)}</span>
                           )}
@@ -995,20 +1005,29 @@ export default function Simulation() {
                             const numScore = typeof profile === "object" ? (profile?.score ?? profile?.value ?? 0) : Number(profile);
                             const address = profile?.address || `User ${i + 1}`;
                             const tier = profile?.tier || "";
+                            const isZkVerified = zkVerifiedSet.has(address);
                             return (
                               <div key={i} className="flex justify-between items-center text-[10px] font-[family-name:var(--font-mono)] border-b border-white/5 pb-1 mb-1 last:border-0 last:pb-0 last:mb-0">
-                                <span className="text-text-secondary truncate pr-2 max-w-[160px]" title={address}>{address}</span>
-                                {tier && <span className="text-text-muted px-1">{tier}</span>}
-                                <span className={cn(
-                                  "font-bold",
-                                  numScore < 300 ? "text-crisis-red" : numScore > 700 ? "text-stability-green" : "text-amber-warn"
-                                )}>{Math.round(numScore)}</span>
+                                <span className="text-text-secondary truncate pr-2 max-w-[140px]" title={address}>{address}</span>
+                                <span className="flex items-center gap-1">
+                                  {isZkVerified && (
+                                    <span className="inline-flex items-center gap-0.5 text-stability-green" title="ZK-Verified">
+                                      <ShieldCheck className="w-3 h-3" />
+                                    </span>
+                                  )}
+                                  {tier && <span className="text-text-muted px-1">{tier}</span>}
+                                  <span className={cn(
+                                    "font-bold",
+                                    numScore < 300 ? "text-crisis-red" : numScore > 700 ? "text-stability-green" : "text-amber-warn"
+                                  )}>{Math.round(numScore)}</span>
+                                </span>
                               </div>
                             );
                           })}
                         </div>
                       </div>
-                    )}
+                      );
+                    })()}
 
                     {/* Interest Rate vs Utilization Chart */}
                     {results.interest_snapshots?.length > 0 && (
@@ -1065,6 +1084,76 @@ export default function Simulation() {
                               <div className="text-[9px] text-text-muted">MEV-Share Rebates</div>
                             </div>
                           )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Governance Attack Results */}
+                    {results.governance_attack_results?.length > 0 && (
+                      <div>
+                        <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-crisis-red uppercase tracking-wider mb-2">
+                          <Zap className="w-3 h-3" />
+                          Governance Attack Vectors
+                        </p>
+                        <div className="max-h-40 overflow-auto rounded-lg border border-border bg-void-panel p-2 space-y-2">
+                          {results.governance_attack_results.map((atk, i) => (
+                            <div key={i} className="border-b border-white/5 pb-2 mb-1 last:border-0 last:pb-0 last:mb-0">
+                              <div className="flex items-center gap-2 mb-1">
+                                <span className={cn(
+                                  "px-1.5 py-0.5 rounded text-[8px] font-bold uppercase",
+                                  atk.severity === "critical" ? "bg-crisis-red/20 text-crisis-red" : "bg-amber-warn/20 text-amber-warn"
+                                )}>{atk.severity}</span>
+                                <span className="text-[10px] text-white font-bold font-[family-name:var(--font-mono)]">{atk.attack_type?.replace(/_/g, " ")}</span>
+                              </div>
+                              <p className="text-[9px] text-text-muted leading-relaxed">{atk.description}</p>
+                              <div className="mt-1 flex flex-wrap gap-1.5 text-[8px] font-[family-name:var(--font-mono)]">
+                                <span className="bg-white/5 px-1 py-0.5 rounded text-text-muted">Outcome: <span className="text-white">{atk.proposal_outcome}</span></span>
+                                {atk.attack_cost_eth != null && <span className="bg-white/5 px-1 py-0.5 rounded text-text-muted">Cost: <span className="text-white">{atk.attack_cost_eth.toFixed(2)} ETH</span></span>}
+                              </div>
+                              {atk.mitigation_missing?.length > 0 && (
+                                <div className="mt-1 text-[8px] text-text-muted">
+                                  Missing: {atk.mitigation_missing.join(", ")}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* L2 Sequencer Downtime */}
+                    {results.sequencer_downtime_events?.length > 0 && (
+                      <div>
+                        <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-amber-warn uppercase tracking-wider mb-2">
+                          <AlertTriangle className="w-3 h-3" />
+                          L2 Sequencer Downtime
+                        </p>
+                        <div className="max-h-36 overflow-auto rounded-lg border border-border bg-void-panel p-2 space-y-2">
+                          {results.sequencer_downtime_events.map((evt, i) => (
+                            <div key={i} className="text-[10px] font-[family-name:var(--font-mono)] space-y-1">
+                              <div className="flex items-center gap-2">
+                                <span className={cn(
+                                  "px-1.5 py-0.5 rounded text-[8px] font-bold uppercase",
+                                  evt.severity === "critical" ? "bg-crisis-red/20 text-crisis-red" : "bg-amber-warn/20 text-amber-warn"
+                                )}>{evt.severity}</span>
+                                <span className="text-text-muted">Outage: <span className="text-white">{Math.round(evt.downtime_seconds / 60)}min</span></span>
+                              </div>
+                              <div className="grid grid-cols-2 gap-1.5 text-[9px]">
+                                <div className="bg-white/5 px-1.5 py-1 rounded">
+                                  <span className="text-text-muted">Queued TXs</span>
+                                  <span className="block text-white font-bold">{evt.queued_transactions}</span>
+                                </div>
+                                <div className="bg-white/5 px-1.5 py-1 rounded">
+                                  <span className="text-text-muted">Cascade Liquidations</span>
+                                  <span className="block text-crisis-red font-bold">{evt.cascade_liquidations}</span>
+                                </div>
+                                <div className="bg-white/5 px-1.5 py-1 rounded col-span-2">
+                                  <span className="text-text-muted">Est. Bad Debt (amplified)</span>
+                                  <span className="block text-crisis-red font-bold">{evt.estimated_bad_debt?.toFixed(6)} ETH</span>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       </div>
                     )}

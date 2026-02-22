@@ -19,7 +19,6 @@ import {
   MessageSquare,
   Users,
   Blocks,
-  Globe,
 } from "lucide-react";
 import ForceGraph3D from "react-force-graph-3d";
 import GlassPanel from "../components/GlassPanel";

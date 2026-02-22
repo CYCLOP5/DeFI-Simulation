@@ -65,6 +65,8 @@ NUM_WORKERS = multiprocessing.cpu_count() or 4
 # ── memory safety caps ────────────────────────────────────────────────
 
 DEFAULT_MAX_ROWS = 500_000        # safety cap — override with max_rows param (None → uses this default)
+MAX_EVENTS_PER_WORKER = 20_000    # cap synthetic events per multiprocessing worker to bound RAM
+MAX_POST_PROCESS_EVENTS = 10_000  # cap events fed into fraud / anomaly post-processing
 TIME_ADVANCE_PER_BREACH = 2400     # advance anvil timestamp by 2400s (≈200 blocks × 12s) between breaches
 
 # V3 concentrated-liquidity tick range fallback: ±50% around initial price
@@ -512,6 +514,10 @@ def _run_wind_tunnel_chunk(
     results: list[dict[str, Any]] = []
 
     for row in rows:
+        # ── memory safety: stop generating events if we hit the cap ──
+        if len(results) >= MAX_EVENTS_PER_WORKER:
+            break
+
         # ── historical swap replay ────────────────────────────────────
         amount0 = float(row["amount0"])
         amount1 = float(row["amount1"])
@@ -1111,7 +1117,16 @@ def run_simulation(
     # pickling 23 M python dicts.  each worker converts only its own
     # slice to dicts locally, so peak RAM is proportional to one chunk
     # instead of the entire dataset.
+    # ── auto-scale worker count for small datasets to avoid RAM waste ─
     total_rows = df.height
+    if total_rows <= 2_000:
+        num_workers = min(num_workers, 1)
+    elif total_rows <= 10_000:
+        num_workers = min(num_workers, 2)
+    elif total_rows <= 50_000:
+        num_workers = min(num_workers, 4)
+    LOG.info("auto-scaled workers to %d for %d rows", num_workers, total_rows)
+
     chunk_size = math.ceil(total_rows / num_workers)
 
     chunks: list[pl.DataFrame] = [
@@ -1185,13 +1200,23 @@ def run_simulation(
              total_liquidated, t_layer2, median_ttd, total_gas)
 
     # ── fraud detection (post-hoc on aggregated data) ─────────────────
+    # sample down to MAX_POST_PROCESS_EVENTS to avoid RAM explosion in
+    # fraud detector / anomaly engine when event count is very high
+    if len(all_results) > MAX_POST_PROCESS_EVENTS:
+        _step = max(1, len(all_results) // MAX_POST_PROCESS_EVENTS)
+        sampled_results = all_results[::_step][:MAX_POST_PROCESS_EVENTS]
+        LOG.info("post-processing: sampled %d → %d events (stride %d)",
+                 len(all_results), len(sampled_results), _step)
+    else:
+        sampled_results = all_results
+
     LOG.info("fraud detection: analyzing %d swap events + %d oracle updates …",
-             len(all_results), len(oracle_updates))
+             len(sampled_results), len(oracle_updates))
 
     fraud = FraudDetector()
 
     # ingest layer 1 swap events
-    for event in all_results:
+    for event in sampled_results:
         fraud.ingest_swap_event(event)
 
     # ingest layer 2 oracle price manipulations
@@ -1235,7 +1260,7 @@ def run_simulation(
     anomaly_engine = AnomalyDetectionEngine()
     anomalies = []
 
-    for res in all_results:
+    for res in sampled_results:
         event = {
             "type": "swap",
             "user": "retail-historical" if res["source"] == "historical" else res["source"],
@@ -1501,7 +1526,7 @@ def _ingest_aave_events(
     sup_dir = aave_base / "supplies"
     if sup_dir.exists():
         try:
-            df = pl.scan_parquet(str(sup_dir / "*.parquet")).head(50_000).collect(streaming=True)
+            df = pl.scan_parquet(str(sup_dir / "*.parquet")).head(10_000).collect(streaming=True)
             n = 0
             for row in df.iter_rows(named=True):
                 credit.record_collateral_change(
@@ -1520,7 +1545,7 @@ def _ingest_aave_events(
     bor_dir = aave_base / "borrows"
     if bor_dir.exists():
         try:
-            df = pl.scan_parquet(str(bor_dir / "*.parquet")).head(50_000).collect(streaming=True)
+            df = pl.scan_parquet(str(bor_dir / "*.parquet")).head(10_000).collect(streaming=True)
             n = 0
             for row in df.iter_rows(named=True):
                 credit.record_borrow(
@@ -1538,7 +1563,7 @@ def _ingest_aave_events(
     rep_dir = aave_base / "repays"
     if rep_dir.exists():
         try:
-            df = pl.scan_parquet(str(rep_dir / "*.parquet")).head(50_000).collect(streaming=True)
+            df = pl.scan_parquet(str(rep_dir / "*.parquet")).head(10_000).collect(streaming=True)
             n = 0
             for row in df.iter_rows(named=True):
                 credit.record_repayment(
@@ -1557,7 +1582,7 @@ def _ingest_aave_events(
     liq_dir = aave_base / "liquidations"
     if liq_dir.exists():
         try:
-            liq_df = pl.scan_parquet(str(liq_dir / "*.parquet")).head(50_000).collect(streaming=True)
+            liq_df = pl.scan_parquet(str(liq_dir / "*.parquet")).head(10_000).collect(streaming=True)
             n = 0
             for row in liq_df.iter_rows(named=True):
                 # pass debt_repaid when available in Aave data
@@ -1577,7 +1602,7 @@ def _ingest_aave_events(
     fl_dir = aave_base / "flash_loans"
     if fl_dir.exists():
         try:
-            fl_df = pl.scan_parquet(str(fl_dir / "*.parquet")).head(50_000).collect(streaming=True)
+            fl_df = pl.scan_parquet(str(fl_dir / "*.parquet")).head(10_000).collect(streaming=True)
             n = 0
             for row in fl_df.iter_rows(named=True):
                 anomaly.process_event({

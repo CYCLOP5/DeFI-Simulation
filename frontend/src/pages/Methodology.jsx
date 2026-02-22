@@ -9,6 +9,7 @@ import {
   AlertTriangle,
   Lock,
   Database,
+  TrendingDown,
 } from "lucide-react";
 import GlassPanel from "../components/GlassPanel";
 import katex from "katex";
@@ -619,6 +620,67 @@ export default function Methodology() {
               <b className="text-white">Groth16Verifier.sol</b> contract for
               on-chain verification in constant gas (~200K gas per proof).
             </p>
+          </GlassPanel>
+        </FadeIn>
+
+        {/* ── G2. DERIVATIVES — BLACK-SCHOLES & FUNDING RATES ─────── */}
+        <FadeIn delay={0.37}>
+          <GlassPanel className="mb-12">
+            <SectionHead
+              icon={TrendingDown}
+              label="Layer 8 — Derivatives"
+              title="Perpetual Futures & Options Pricing"
+              color="red"
+            />
+
+            <p className="text-text-secondary leading-relaxed mb-4">
+              The on-chain derivatives suite extends the simulation's attack surface
+              with two contract types: <b className="text-white">PerpetualFutures</b> (funding
+              rate mechanics) and <b className="text-white">OptionsVault</b> (European-style
+              Black-Scholes pricing).
+            </p>
+
+            <div className="glass rounded-lg p-4 mb-4">
+              <h4 className="text-sm font-bold text-crisis-red font-[family-name:var(--font-mono)] uppercase tracking-wider mb-3">
+                Black-Scholes Option Pricing
+              </h4>
+              <p className="text-text-secondary text-sm leading-relaxed mb-3">
+                The call price <Tex>{"C"}</Tex> for a European option with spot price{" "}
+                <Tex>{"S"}</Tex>, strike <Tex>{"K"}</Tex>, risk-free rate <Tex>{"r"}</Tex>,
+                volatility <Tex>{"\\sigma"}</Tex>, and time to expiry <Tex>{"T"}</Tex>:
+              </p>
+              <TexBlock>
+                {"C = S \\cdot \\Phi(d_1) - K \\cdot e^{-rT} \\cdot \\Phi(d_2)"}
+              </TexBlock>
+              <p className="text-text-secondary text-sm leading-relaxed mb-2">where:</p>
+              <TexBlock>
+                {"d_1 = \\frac{\\ln(S/K) + (r + \\sigma^2/2)T}{\\sigma\\sqrt{T}}, \\quad d_2 = d_1 - \\sigma\\sqrt{T}"}
+              </TexBlock>
+              <p className="text-text-secondary text-sm leading-relaxed">
+                The <b className="text-white">OptionsVault.sol</b> contract uses an Abramowitz
+                &amp; Stegun polynomial approximation for <Tex>{"\\Phi(x)"}</Tex> (standard
+                normal CDF) to compute on-chain option prices in fixed-point arithmetic.
+                Delta (<Tex>{"\\Delta = \\Phi(d_1)"}</Tex>) is exposed for hedging.
+              </p>
+            </div>
+
+            <div className="glass rounded-lg p-4 mb-4">
+              <h4 className="text-sm font-bold text-crisis-red font-[family-name:var(--font-mono)] uppercase tracking-wider mb-3">
+                Perpetual Futures Funding Rate
+              </h4>
+              <p className="text-text-secondary text-sm leading-relaxed mb-3">
+                Perpetual futures use hourly funding payments to anchor the perpetual
+                price <Tex>{"P_{mark}"}</Tex> to the spot index <Tex>{"P_{index}"}</Tex>:
+              </p>
+              <TexBlock>
+                {"r_{\\text{funding}} = \\text{clamp}\\left(\\frac{P_{mark} - P_{index}}{P_{index}},\\; -0.1\\%,\\; +0.1\\%\\right)"}
+              </TexBlock>
+              <p className="text-text-secondary text-sm leading-relaxed">
+                Positions below the 5% maintenance margin are liquidated with a 1% penalty.
+                <b className="text-white"> PerpetualFutures.sol</b> supports leverage up to 20×
+                with position-level P&amp;L tracking driven by the mark price oracle.
+              </p>
+            </div>
           </GlassPanel>
         </FadeIn>
 

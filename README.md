@@ -41,6 +41,7 @@ A full-stack adversarial simulation platform that stress-tests DeFi protocols ag
 - [Frontend](#frontend)
 - [Data Sources](#data-sources)
 - [Getting Started](#getting-started)
+- [Memory Safety & Performance](#memory-safety--performance)
 - [Running Tests](#running-tests)
 - [Environment Variables](#environment-variables)
 - [License](#license)
@@ -56,15 +57,17 @@ A full-stack adversarial simulation platform that stress-tests DeFi protocols ag
 │   ├── Landing            hero globe, platform stats, feature cards           │
 │   ├── Simulation         flash loan / oracle / LLM attacker controls         │
 │   │   ├── Slippage & IL charts  (V3 concentrated-liquidity IL)               │
-│   │   ├── Credit score profiles (tier + multiplier display)                  │
+│   │   ├── Credit score profiles (tier + multiplier + ZK-Verified badges)  │
 │   │   ├── Interest snapshots    (utilization + rate timeline)                │
 │   │   ├── Advanced metrics      (contagion · JIT · MEV-Share)                │
+│   │   ├── Governance attacks    (vote hijacking · short-window surprise)     │
+│   │   ├── Sequencer downtime    (L2 offline · cascade liquidations)         │
 │   │   └── Detailed analysis     (per-agent heatmaps, event logs)             │
 │   ├── 3D Network Graph   GNN-risk-colored protocol topology (force-graph)    │
 │   ├── Protocol Explorer  sortable table with risk badges (TanStack Table)    │
-│   ├── Benchmarking       side-by-side scenario comparison                    │
+│   ├── Benchmarking       side-by-side scenario comparison (pre-computed)     │
 │   ├── Methodology        mathematical foundations (KaTeX rendering)          │
-│   ├── Terminology        28-term DeFi glossary                               │
+│   ├── Terminology        42-term DeFi glossary                               │
 │   └── How To Use         simulation parameter guide + preset scenarios       │
 │                                                                              │
 ├────────────────────── HTTP / JSON ───────────────────────────────────────────┤
@@ -296,11 +299,13 @@ The simulation engine (`simulation_engine.py`, 1,750+ lines) runs a three-layer 
 
 Replays historical Uniswap V3 swap events through a **Rust-native `AMMPool`** compiled via PyO3. Each swap computes execution price and slippage using the concentrated-liquidity invariant ($x \cdot y = L^2$) with **multi-tick crossing** via a BTreeMap-indexed tick registry.
 
-- **Data**: Lazy Polars scan of `data_output/uniswap/swaps/*.parquet` (configurable, up to 5,000,000 rows — default 10,000 for fast demo)
+- **Data**: Lazy Polars scan of `data_output/uniswap/swaps/*.parquet` (configurable, 1,000–100,000 rows — default 2,000 for fast demo)
 - **Liquidity**: Read from parquet pool metadata; falls back to `DEFAULT_LIQUIDITY = 1e12` when absent
 - **Parallelism**: `multiprocessing.Pool` with configurable worker count
 - **Threshold**: Slippage breaches above `SLIPPAGE_THRESHOLD = 15.0%` are forwarded to Layer 2
 - **Cap**: Breaches are capped at `MAX_LAYER2_BREACHES = 10` to bound on-chain execution time
+- **Event Cap**: Each worker stops after `MAX_EVENTS_PER_WORKER = 20,000` events to prevent memory exhaustion
+- **Worker Auto-Scaling**: Workers are auto-scaled based on dataset size — ≤2K rows → 1 worker, ≤10K → 2, ≤50K → 4 — overriding the user-supplied `num_workers` for small datasets
 - **JIT Liquidity**: `JITLiquidityProvider` injects just-in-time liquidity around large swaps, earning fees and reducing slippage
 - **MEV-Share**: `MEVActor` generates backrun bids via `generate_backrun_bid()` and optionally participates in the MEV-Share rebate protocol
 - **Contagion**: When `network_map.json` is present, inter-protocol edges amplify slippage through contagion cascades
@@ -366,10 +371,11 @@ At `collateralFactor = 150%`, a position with `collateral = 1.2 × debt` yields 
 
 After layers 1 and 2 complete, the engine runs post-hoc analysis:
 
-- **Fraud Detection**: Ingests all swap events, oracle updates, and LP mint/burn data into `FraudDetector` (5 detection patterns, 4 severity levels)
+- **Stride-Sampled Post-Processing**: When Layer 1 produces more than `MAX_POST_PROCESS_EVENTS = 10,000` events, results are stride-sampled (every Nth event) to cap memory during fraud/anomaly analysis while preserving temporal distribution
+- **Fraud Detection**: Ingests stride-sampled swap events, oracle updates, and LP mint/burn data into `FraudDetector` (5 detection patterns, 4 severity levels)
 - **Credit Scoring**: Merges per-batch `CreditScoringEngine` summaries across all crash test batches; profiles carry tier (AAA–C), borrow multiplier, interest multiplier
-- **Anomaly Detection**: Feeds events through `AnomalyDetectionEngine` (IsolationForest ML + rule-based detectors for wash trading, flash loans, price manipulation)
-- **Aave Data Ingestion**: Loads historical Aave V3 supplies, borrows, repays, liquidations, and flash loans from parquet into both credit scoring and anomaly engines. The per-type breakdown (e.g., 500,000 supplies / 300,000 borrows / 200,000 repays / 23 liquidations / 8,000 flash loans) is exposed in the metrics and rendered in the PDF report
+- **Anomaly Detection**: Feeds stride-sampled events through `AnomalyDetectionEngine` (IsolationForest ML + rule-based detectors for wash trading, flash loans, price manipulation)
+- **Aave Data Ingestion**: Loads historical Aave V3 supplies, borrows, repays, liquidations, and flash loans from parquet into both credit scoring and anomaly engines, capped at **10,000 rows per dataset type** to bound memory. The per-type breakdown is exposed in the metrics and rendered in the PDF report
 - **Impermanent Loss**: Computes V3 concentrated-liquidity IL from the pool's tick range
 - **ZK Credit Proofs**: For each credit-scored participant, generates a Groth16 proof attesting their tier without revealing the raw score
 - **L2 Sequencer Downtime Simulation**: Models what happens when an L2 sequencer goes offline — projects queued transactions, stale oracle prices, and cascade liquidation counts (e.g., 150 queued TXs leading to 60 cascade liquidations)
@@ -660,14 +666,14 @@ Run the full simulation pipeline.
 |:---|:---|:---|:---|
 | `flash_loan_volume` | `float` | `1,000,000` | Attack volume injected by predatory agents |
 | `synthetic_oracle_lag_ms` | `float` | `500` | Simulated oracle update delay in milliseconds |
-| `num_workers` | `int` | `4` | Multiprocessing workers for Layer 1 |
+| `num_workers` | `int` | `4` | Multiprocessing workers for Layer 1 (auto-scaled for small datasets) |
 | `crash_workers` | `int` | `4` | Thread pool size for Layer 2 |
 | `enable_llm_attacker` | `bool` | `false` | Enable LLM-driven agentic attacker |
 | `enable_llm_agents` | `bool` | `false` | Enable LLM institutional agent rounds |
 | `llm_rounds` | `int` | `5` | Number of LLM attack rounds |
 | `pool_price` | `float` | `2000.0` | Initial AMM pool price |
 | `pool_liquidity` | `float` | `1e12` | Initial pool liquidity |
-| `max_rows` | `int` | `10,000` | Max swap events to process (1,000–5,000,000) |
+| `max_rows` | `int` | `2,000` | Max swap events to process (1,000–100,000) |
 
 **Response body** (`SimulationResponse`) — 35+ fields:
 
@@ -740,14 +746,14 @@ Eight-page React SPA with 3D visualizations:
 
 | Route | Page | Features |
 |:---|:---|:---|
-| `/` | **Landing** | Animated hero globe (Three.js), platform stats, feature cards |
-| `/simulation` | **Simulation** | Parameter controls, slippage/IL charts, LLM attacker log, credit score profiles, interest snapshots, advanced metrics (contagion · JIT · MEV-Share), detailed analysis modal |
+| `/` | **Landing** | Animated hero globe (Three.js), platform stats, 12 feature cards |
+| `/simulation` | **Simulation** | Parameter controls, slippage/IL charts, LLM attacker log, credit score profiles with ZK-Verified badges, interest snapshots, governance attack vectors, L2 sequencer downtime, advanced metrics (contagion · JIT · MEV-Share), detailed analysis modal |
 | `/protocols` | **Protocol Explorer** | Sortable/filterable table with risk tier badges (TanStack Table) |
-| `/benchmarking` | **Benchmarking** | Side-by-side scenario comparison (Plotly) |
-| `/methodology` | **Methodology** | Mathematical foundations (KaTeX), AMM invariants, GNN architecture |
+| `/benchmarking` | **Benchmarking** | Side-by-side scenario comparison with **pre-computed results** (no backend call — instant) |
+| `/methodology` | **Methodology** | Mathematical foundations (KaTeX), AMM invariants, GNN architecture, Black-Scholes pricing, funding rate formulas |
 | `/implementation` | **Implementation** | Live 3D network topology (react-force-graph-3d), system architecture |
-| `/terminology` | **Terminology** | 28-term DeFi glossary with expandable definitions |
-| `/how-to-use` | **How To Use** | Simulation parameter guide + preset attack scenarios |
+| `/terminology` | **Terminology** | 42-term DeFi glossary with expandable definitions |
+| `/how-to-use` | **How To Use** | Simulation parameter guide + preset attack scenarios (1K–100K rows, default 2K) |
 
 ### Simulation Dashboard Panels
 
@@ -757,8 +763,10 @@ Eight-page React SPA with 3D visualizations:
 | **Slippage Chart** | `slippage_curve[]` — volume vs slippage (Recharts area chart) |
 | **IL Chart** | V3 concentrated-liquidity IL timeline |
 | **LLM Attacker Log** | `llm_attacker_results[]` — per-round strategy, profit, slippage |
-| **Credit Scores** | `credit_scores.profiles[]` — tier badge, score bar, multiplier display |
+| **Credit Scores** | `credit_scores.profiles[]` — tier badge, score bar, multiplier display, **ZK-Verified ShieldCheck badges** for participants with ZK-SBT proofs |
 | **Interest Snapshots** | `interest_snapshots[]` — utilization vs interest rate timeline |
+| **Governance Attacks** | `governance_attack_results[]` — flash-loan vote hijacking & short-window surprise vectors with severity badges, cost estimates, and missing mitigation flags |
+| **Sequencer Downtime** | `sequencer_downtime_events[]` — L2 sequencer offline projections: queued TXs, cascade liquidations, stale oracle price, estimated bad debt |
 | **Advanced Metrics** | `contagion_cascades`, `jit_events`, `mev_share_rebates` |
 | **Circuit Breaker** | `circuit_breaker_triggered`, `circuit_breaker_step` |
 | **Detailed Analysis** | Per-agent heatmaps, event logs, DeFi event breakdown |
@@ -844,6 +852,30 @@ cd backend/blockchain/circuits && bash build_circuit.sh
 # Frontend production build
 cd frontend && npm run build
 ```
+
+---
+
+## Memory Safety & Performance
+
+The simulation engine includes layered memory safety guards to prevent OOM crashes on consumer hardware (8–16 GB RAM):
+
+| Guard | Constant | Value | Effect |
+|:---|:---|:---|:---|
+| **Default Dataset** | `max_rows` default | `2,000` | New default (was 10K). Presets: 1K / 2K / 5K / 10K / 50K / 100K |
+| **Event Cap Per Worker** | `MAX_EVENTS_PER_WORKER` | `20,000` | Each multiprocessing worker stops producing events after this limit, preventing unbounded list growth |
+| **Worker Auto-Scaling** | — | Based on `max_rows` | ≤2K → 1 worker, ≤10K → 2, ≤50K → 4. Overrides `num_workers` for small datasets to avoid multiprocessing overhead |
+| **Post-Processing Cap** | `MAX_POST_PROCESS_EVENTS` | `10,000` | Fraud detection and anomaly analysis receive stride-sampled events (every Nth) to cap memory while preserving temporal distribution |
+| **Aave Ingestion Cap** | `.head(10_000)` | `10,000` per type | Aave supplies, borrows, repays, liquidations, and flash loans each capped at 10K rows (was 50K) during ingestion |
+| **Layer 2 Breach Cap** | `MAX_LAYER2_BREACHES` | `10` | Maximum on-chain crash test executions to bound Anvil interaction time |
+| **Benchmarking** | Pre-computed | — | Benchmarking page uses hardcoded results — no backend simulation calls, renders instantly |
+
+**Recommended presets for different hardware**:
+
+| RAM | Suggested `max_rows` | Expected Time |
+|:---|:---|:---|
+| 8 GB | 1K–2K | ~5–15s |
+| 16 GB | 5K–10K | ~20–60s |
+| 32 GB+ | 50K–100K | ~2–5 min |
 
 ---
 
