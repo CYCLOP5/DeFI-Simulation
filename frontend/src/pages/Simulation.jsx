@@ -902,15 +902,17 @@ export default function Simulation() {
                         <div className="max-h-[110px] overflow-auto rounded-lg border border-crisis-red/20 bg-crisis-red/[0.03] p-2 space-y-1 scrollbar-thin">
                           {results.llm_attacker_results.map((round, i) => (
                             <div key={i} className="flex items-start gap-2 text-[10px] font-[family-name:var(--font-mono)]">
-                              <span className="text-crisis-red shrink-0 font-bold">#{i + 1}</span>
+                              <span className="text-crisis-red shrink-0 font-bold">#{round.round ?? i + 1}</span>
                               <span className="text-text-secondary flex-1 min-w-0">
                                 {round.error
                                   ? <span className="text-amber-warn">{round.error}</span>
                                   : <>
-                                      <span className="text-white font-bold">{round.strategy || round.action || round.type || "Exploit"}</span>
-                                      {round.slippage_pct != null && <span className="text-crisis-red ml-1">{`↑${Number(round.slippage_pct).toFixed(1)}% slip`}</span>}
-                                      {round.profit != null && <span className="text-stability-green ml-1">{`+${Number(round.profit).toFixed(2)}`}</span>}
-                                      {round.amount != null && <span className="text-text-muted ml-1">{`${Number(round.amount).toLocaleString()}`}</span>}
+                                      <span className={`font-bold ${round.liquidated ? "text-crisis-red" : "text-white"}`}>
+                                        {round.liquidated ? "EXPLOITED" : round.breach ? "BREACH" : "BLOCKED"}
+                                      </span>
+                                      {round.slippage_pct != null && <span className="text-crisis-red ml-1">{`↑${Number(round.slippage_pct).toFixed(1)}%`}</span>}
+                                      {round.loan_amount != null && <span className="text-amber-warn ml-1">{`$${Number(round.loan_amount) >= 1e9 ? (Number(round.loan_amount)/1e9).toFixed(1) + "B" : (Number(round.loan_amount)/1e6).toFixed(0) + "M"}`}</span>}
+                                      {round.gas_used != null && round.gas_used > 0 && <span className="text-text-muted ml-1">{`${Number(round.gas_used).toLocaleString()} gas`}</span>}
                                     </>
                                 }
                               </span>

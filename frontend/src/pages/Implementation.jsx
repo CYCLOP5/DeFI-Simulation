@@ -729,7 +729,7 @@ for round_num in range(llm_rounds):
               AI Audit Reports
             </h3>
             <p className="text-text-secondary text-sm leading-relaxed">
-              1,650-line themed PDF report generator with 11 sections, LLM-powered
+              Themed PDF report generator with 11 sections, LLM-powered
               AI Insight commentary, and companion Markdown. Covers executive summary,
               flash loan analysis, GNN results, credit scores, fraud alerts, ZK proofs,
               agent logs, and recommendations.
