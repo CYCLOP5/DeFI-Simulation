@@ -12,6 +12,8 @@ import {
   ChevronRight,
   Bot,
   FileText,
+  RotateCcw,
+  Square,
 } from "lucide-react";
 import GlassPanel from "../components/GlassPanel";
 import MetricCard from "../components/MetricCard";
@@ -151,6 +153,18 @@ export default function Simulation() {
   const [contagionSet, setContagionSet] = useState(null);
   const [contagionLinks, setContagionLinks] = useState(null);
   const contagionTimerRef = useRef(null);
+
+  // -- Stop contagion --
+  const stopContagion = useCallback(() => {
+    if (contagionTimerRef.current) {
+      clearInterval(contagionTimerRef.current);
+      contagionTimerRef.current = null;
+    }
+    setContagionActive(false);
+    setContagionSet(null);
+    setContagionLinks(null);
+    if (graphRef.current) graphRef.current.zoomToFit(1000);
+  }, []);
 
   /* ── Simulation-driven failure status map ─────────────────────────
      Maps each topology node to "Liquidated" / "At Risk" / "Safe"
@@ -496,9 +510,9 @@ export default function Simulation() {
             }}
             onBackgroundClick={() => setSelectedNode(null)}
           />
-          {/* Contagion legend overlay */}
+          {/* Contagion legend overlay — pushed below the stats badge */}
           {contagionActive && (
-            <div className="absolute top-20 right-4 z-10 glass rounded-lg p-3 space-y-1.5 text-[10px] font-[family-name:var(--font-mono)]">
+            <div className="absolute top-36 right-4 z-10 glass rounded-lg p-3 space-y-1.5 text-[10px] font-[family-name:var(--font-mono)]">
               <div className="text-text-muted uppercase tracking-wider font-bold mb-1">Contagion Cascade</div>
               <div className="flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-[#ff2a6d] inline-block" />
@@ -817,8 +831,23 @@ export default function Simulation() {
                   )}
                 </div>
 
-                {/* Actions: Audit PDF + Detailed Analysis */}
+                {/* Actions: Replay + Audit PDF + Detailed Analysis */}
                 <div className="flex items-center gap-2 shrink-0 ml-auto">
+                  <button
+                    onClick={contagionActive ? stopContagion : startContagion}
+                    className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[10px] font-bold font-[family-name:var(--font-mono)] uppercase tracking-wider border transition-colors whitespace-nowrap ${
+                      contagionActive
+                        ? "border-crisis-red/40 bg-crisis-red/15 text-crisis-red hover:bg-crisis-red/25"
+                        : "border-crisis-red/25 bg-crisis-red/10 text-crisis-red hover:bg-crisis-red/20"
+                    }`}
+                  >
+                    {contagionActive ? (
+                      <Square className="h-3 w-3 fill-crisis-red" />
+                    ) : (
+                      <RotateCcw className="h-3 w-3" />
+                    )}
+                    {contagionActive ? "Stop" : "Replay"}
+                  </button>
                   <a
                     href={`${import.meta.env.VITE_API_URL ?? "http://localhost:8000"}/report/pdf`}
                     download="audit_report.pdf"
