@@ -230,3 +230,194 @@ body {
   color: #e8e8e8 !important;
   font-size: 1.1em;
 }
+
+/* ── Radial overlays (theme-aware) ────────────────────────────── */
+.hero-radial-overlay {
+  background: radial-gradient(ellipse at 70% 50%, transparent 0%, var(--color-void) 65%);
+}
+
+.pillars-radial-overlay {
+  background: radial-gradient(circle at center, transparent 0%, var(--color-void) 70%);
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   LIGHT THEME OVERRIDES
+   Applied when <html data-theme="light"> is set by ThemeContext.
+   Accent colors (crisis-red, stability-green, etc.) stay unchanged.
+   ══════════════════════════════════════════════════════════════════ */
+
+[data-theme="light"] {
+  --color-void: #f5f6fa;
+  --color-void-light: #ebedf5;
+  --color-void-panel: #ffffff;
+  --color-surface: rgba(0, 0, 0, 0.03);
+  --color-surface-hover: rgba(0, 0, 0, 0.06);
+  --color-border: rgba(0, 0, 0, 0.08);
+  --color-border-bright: rgba(0, 0, 0, 0.14);
+  --color-text-primary: #1a1a2e;
+  --color-text-secondary: #555570;
+  --color-text-muted: #888898;
+}
+
+/* ── Scrollbar ─────────────────────────────────── */
+[data-theme="light"] * {
+  scrollbar-color: rgba(0, 0, 0, 0.15) transparent;
+}
+
+/* ── Body ──────────────────────────────────────── */
+[data-theme="light"] body {
+  background: var(--color-void);
+  color: var(--color-text-primary);
+}
+
+/* ── Glass panels ──────────────────────────────── */
+[data-theme="light"] .glass {
+  background: rgba(255, 255, 255, 0.78) !important;
+  backdrop-filter: blur(28px);
+  border: 1px solid rgba(0, 0, 0, 0.08) !important;
+}
+
+[data-theme="light"] .glass-bright {
+  background: rgba(255, 255, 255, 0.94) !important;
+  backdrop-filter: blur(32px);
+  border: 1px solid rgba(0, 0, 0, 0.12) !important;
+}
+
+/* ── TEXT: Force all white-based text to dark ──── */
+[data-theme="light"] .text-white {
+  color: #1a1a2e !important;
+}
+
+[data-theme="light"] .text-white\/90,
+[data-theme="light"] [class*="text-white/"] {
+  color: #1a1a2e !important;
+}
+
+[data-theme="light"] .text-text-primary {
+  color: #1a1a2e !important;
+}
+
+[data-theme="light"] .text-text-secondary {
+  color: #555570 !important;
+}
+
+[data-theme="light"] .text-text-muted {
+  color: #7a7a90 !important;
+}
+
+/* ── BORDERS: white-alpha → black-alpha ────────── */
+[data-theme="light"] [class*="border-white"] {
+  border-color: rgba(0, 0, 0, 0.10) !important;
+}
+
+[data-theme="light"] [class*="divide-white"] > * + * {
+  border-color: rgba(0, 0, 0, 0.10) !important;
+}
+
+/* ── BACKGROUNDS: white-alpha → darker-alpha ──── */
+[data-theme="light"] [class*="bg-white/"] {
+  background-color: rgba(0, 0, 0, 0.04) !important;
+}
+
+/* ── SHADOWS: shadow-black → softer ──────────── */
+[data-theme="light"] [class*="shadow-black"] {
+  --tw-shadow-color: rgba(0, 0, 0, 0.08) !important;
+}
+
+/* ── Glow borders (soften for light) ───────────── */
+[data-theme="light"] .glow-border-green {
+  border-color: rgba(0, 180, 90, 0.35) !important;
+  box-shadow: inset 0 0 8px rgba(0, 180, 90, 0.06), 0 1px 6px rgba(0, 180, 90, 0.10);
+}
+
+[data-theme="light"] .glow-border-red {
+  border-color: rgba(220, 30, 80, 0.35) !important;
+  box-shadow: inset 0 0 8px rgba(220, 30, 80, 0.06), 0 1px 6px rgba(220, 30, 80, 0.10);
+}
+
+[data-theme="light"] .glow-border-blue {
+  border-color: rgba(30, 180, 160, 0.35) !important;
+  box-shadow: inset 0 0 8px rgba(30, 180, 160, 0.06), 0 1px 6px rgba(30, 180, 160, 0.10);
+}
+
+[data-theme="light"] .glow-border-purple {
+  border-color: rgba(140, 50, 200, 0.35) !important;
+  box-shadow: inset 0 0 8px rgba(140, 50, 200, 0.06), 0 1px 6px rgba(140, 50, 200, 0.10);
+}
+
+/* ── Glow utilities (soft shadows) ─────────────── */
+[data-theme="light"] .glow-red,
+[data-theme="light"] .glow-green,
+[data-theme="light"] .glow-blue {
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.06);
+}
+
+[data-theme="light"] .glow-red-strong {
+  box-shadow: 0 2px 10px rgba(255, 42, 109, 0.14);
+}
+
+/* ── Text glow (disable for light bg) ─────────── */
+[data-theme="light"] .text-glow-red,
+[data-theme="light"] .text-glow-green,
+[data-theme="light"] .text-glow-blue {
+  text-shadow: none !important;
+}
+
+/* ── Grid background ──────────────────────────── */
+[data-theme="light"] .grid-bg {
+  background-image: linear-gradient(
+      rgba(0, 0, 0, 0.04) 1px,
+      transparent 1px
+    ),
+    linear-gradient(90deg, rgba(0, 0, 0, 0.04) 1px, transparent 1px);
+}
+
+/* ── Gradient border ──────────────────────────── */
+[data-theme="light"] .gradient-border::before {
+  background: linear-gradient(
+    135deg,
+    rgba(255, 42, 109, 0.15),
+    rgba(50, 224, 196, 0.15),
+    rgba(5, 213, 250, 0.15)
+  );
+}
+
+/* ── Scanline + Grain = hide in light ─────────── */
+[data-theme="light"] .scanline::after,
+[data-theme="light"] .grain-overlay::before {
+  opacity: 0 !important;
+}
+
+/* ── KaTeX ─────────────────────────────────────── */
+[data-theme="light"] .katex {
+  color: #1a1a2e !important;
+}
+
+/* ── Hero overlay gradient fix ────────────────── */
+[data-theme="light"] [class*="bg-[radial-gradient"] {
+  background: radial-gradient(ellipse at 70% 50%, transparent 0%, var(--color-void) 65%) !important;
+}
+
+/* ── Nav active pill ──────────────────────────── */
+[data-theme="light"] [class*="bg-white/[0.06]"] {
+  background: rgba(0, 0, 0, 0.06) !important;
+}
+
+/* ── Risk pulse animation ─────────────────────── */
+[data-theme="light"] .animate-risk-pulse {
+  animation: none;
+  box-shadow: 0 0 4px rgba(255, 42, 109, 0.15);
+}
+
+/* ── Anchored CTA buttons keep white text ─────── */
+[data-theme="light"] .bg-crisis-red .text-white,
+[data-theme="light"] .bg-crisis-red,
+[data-theme="light"] [class*="bg-gradient-to-r"] {
+  color: #ffffff !important;
+}
+[data-theme="light"] .bg-crisis-red .text-white,
+[data-theme="light"] a.bg-crisis-red,
+[data-theme="light"] a[class*="from-crisis-red"] {
+  color: #ffffff !important;
+}
+

@@ -20,6 +20,9 @@ from simulation_engine import (
     JITLiquidityProvider,
     MEVActor,
     AgentBehaviorParams,
+    load_real_tick_range,
+    _ingest_aave_events,
+    V3_TICK_RANGE_OFFSET_FALLBACK,
 )
 
 
@@ -162,35 +165,35 @@ class TestWindTunnelContagion:
     """test contagion cascade in wind tunnel."""
 
     def test_contagion_edges_produce_cascade(self, large_swap_df, pool_params, contagion_edges):
-        results = _run_wind_tunnel_chunk(
+        result = _run_wind_tunnel_chunk(
             large_swap_df, pool_params, attack_volume=1_000_000.0,
             contagion_edges=contagion_edges,
         )
-        sources = {r["source"] for r in results}
+        sources = {r["source"] for r in result["events"]}
         # should have regular sources plus potentially contagion
-        assert "historical" in sources or "predatory" in sources or len(results) > 0
+        assert "historical" in sources or "predatory" in sources or len(result["events"]) > 0
 
     def test_no_contagion_without_edges(self, large_swap_df, pool_params):
-        results = _run_wind_tunnel_chunk(
+        result = _run_wind_tunnel_chunk(
             large_swap_df, pool_params, attack_volume=1_000_000.0,
             contagion_edges=None,
         )
-        sources = {r["source"] for r in results}
+        sources = {r["source"] for r in result["events"]}
         assert "contagion-cascade" not in sources
 
     def test_jit_events_in_results(self, large_swap_df, pool_params):
-        results = _run_wind_tunnel_chunk(
+        result = _run_wind_tunnel_chunk(
             large_swap_df, pool_params, attack_volume=1_000_000.0,
         )
-        jit_events = [r for r in results if r["source"] == "jit-extract"]
+        jit_events = [r for r in result["events"] if r["source"] == "jit-extract"]
         # JIT should trigger for the 2M trade
         assert len(jit_events) >= 0  # may not trigger depending on risk appetite
 
     def test_mev_share_backrun(self, large_swap_df, pool_params):
-        results = _run_wind_tunnel_chunk(
+        result = _run_wind_tunnel_chunk(
             large_swap_df, pool_params, attack_volume=1_000_000.0,
         )
-        mev_events = [r for r in results if r["source"] == "mev-share-backrun"]
+        mev_events = [r for r in result["events"] if r["source"] == "mev-share-backrun"]
         # MEV-share backruns may or may not appear depending on params
         assert isinstance(mev_events, list)
 
@@ -332,3 +335,172 @@ class TestAPIResponseModel:
         resp = ChatResponse(response="hello", evidence=["rule_based"])
         assert resp.response == "hello"
         assert resp.evidence == ["rule_based"]
+
+
+# ── Real Tick Range from Mint Data ───────────────────────────────────
+
+class TestLoadRealTickRange:
+    """tests for load_real_tick_range() that reads mint parquets."""
+
+    def test_returns_none_when_no_mints_dir(self, tmp_path: Path):
+        """when mints/ directory doesn't exist, returns None."""
+        swaps_dir = tmp_path / "uniswap" / "swaps"
+        swaps_dir.mkdir(parents=True)
+        result = load_real_tick_range(swaps_dir)
+        assert result is None
+
+    def test_returns_tick_range_from_parquet(self, tmp_path: Path):
+        """reads real tick ranges from a mint parquet."""
+        swaps_dir = tmp_path / "uniswap" / "swaps"
+        swaps_dir.mkdir(parents=True)
+        mints_dir = tmp_path / "uniswap" / "mints"
+        mints_dir.mkdir(parents=True)
+
+        # create mock mint data
+        df = pl.DataFrame({
+            "tick_lower": [-100, -200, -150, -50, -180],
+            "tick_upper": [100, 200, 150, 50, 180],
+            "amount": [1000.0, 2000.0, 3000.0, 500.0, 1500.0],
+            "pool_id": ["0xabc"] * 5,
+        })
+        df.write_parquet(str(mints_dir / "chunk_00000.parquet"))
+
+        result = load_real_tick_range(swaps_dir)
+        assert result is not None
+        tick_lo, tick_hi = result
+        # the weighted median should reflect the distribution
+        assert tick_lo < 0
+        assert tick_hi > 0
+
+    def test_filters_by_pool_id(self, tmp_path: Path):
+        """when pool_id is given, only that pool's mints are used."""
+        swaps_dir = tmp_path / "uniswap" / "swaps"
+        swaps_dir.mkdir(parents=True)
+        mints_dir = tmp_path / "uniswap" / "mints"
+        mints_dir.mkdir(parents=True)
+
+        df = pl.DataFrame({
+            "tick_lower": [-100, -5000, -150],
+            "tick_upper": [100, 5000, 150],
+            "amount": [1000.0, 9999.0, 1000.0],
+            "pool_id": ["0xabc", "0xdef", "0xabc"],
+        })
+        df.write_parquet(str(mints_dir / "chunk_00000.parquet"))
+
+        # filter to 0xabc only — should exclude the wide 0xdef ticks
+        result = load_real_tick_range(swaps_dir, pool_id="0xabc")
+        assert result is not None
+        tick_lo, tick_hi = result
+        assert tick_lo >= -150
+        assert tick_hi <= 150
+
+    def test_returns_none_for_empty_mints(self, tmp_path: Path):
+        """empty parquet → returns None."""
+        swaps_dir = tmp_path / "uniswap" / "swaps"
+        swaps_dir.mkdir(parents=True)
+        mints_dir = tmp_path / "uniswap" / "mints"
+        mints_dir.mkdir(parents=True)
+
+        df = pl.DataFrame({
+            "tick_lower": pl.Series([], dtype=pl.Int64),
+            "tick_upper": pl.Series([], dtype=pl.Int64),
+            "amount": pl.Series([], dtype=pl.Float64),
+            "pool_id": pl.Series([], dtype=pl.Utf8),
+        })
+        df.write_parquet(str(mints_dir / "chunk_00000.parquet"))
+
+        result = load_real_tick_range(swaps_dir, pool_id="0xnonexistent")
+        assert result is None
+
+    def test_fallback_constant_exists(self):
+        """V3_TICK_RANGE_OFFSET_FALLBACK should be the old value."""
+        assert V3_TICK_RANGE_OFFSET_FALLBACK == 6000
+
+
+# ── Aave Data Ingestion ─────────────────────────────────────────────
+
+class TestAaveIngestion:
+    """tests for _ingest_aave_events() wiring."""
+
+    def test_skips_when_no_aave_dir(self, tmp_path: Path):
+        """returns empty dict when aave directory doesn't exist."""
+        from credit_scoring import CreditScoringEngine
+        from scoring_engine import AnomalyDetectionEngine
+
+        swaps_dir = tmp_path / "uniswap" / "swaps"
+        swaps_dir.mkdir(parents=True)
+
+        credit = CreditScoringEngine()
+        anomaly = AnomalyDetectionEngine()
+        counts = _ingest_aave_events(credit, anomaly, swaps_dir)
+        assert counts == {}
+
+    def test_ingests_borrows_and_repays(self, tmp_path: Path):
+        """borrows and repays are fed to CreditScoringEngine correctly."""
+        from credit_scoring import CreditScoringEngine
+        from scoring_engine import AnomalyDetectionEngine
+
+        # set up directory structure: data_output/uniswap/swaps, data_output/aave/borrows
+        data_output = tmp_path / "data_output"
+        swaps_dir = data_output / "uniswap" / "swaps"
+        swaps_dir.mkdir(parents=True)
+
+        borrows_dir = data_output / "aave" / "borrows"
+        borrows_dir.mkdir(parents=True)
+        df_bor = pl.DataFrame({
+            "user": ["0xAlice", "0xBob", "0xAlice"],
+            "amount": [100.0, 200.0, 50.0],
+            "timestamp": [1000, 2000, 3000],
+            "reserve_symbol": ["WETH", "USDC", "WETH"],
+        })
+        df_bor.write_parquet(str(borrows_dir / "chunk_00000.parquet"))
+
+        repays_dir = data_output / "aave" / "repays"
+        repays_dir.mkdir(parents=True)
+        df_rep = pl.DataFrame({
+            "user": ["0xAlice"],
+            "amount": [80.0],
+            "timestamp": [4000],
+            "reserve_symbol": ["WETH"],
+        })
+        df_rep.write_parquet(str(repays_dir / "chunk_00000.parquet"))
+
+        credit = CreditScoringEngine()
+        anomaly = AnomalyDetectionEngine()
+        counts = _ingest_aave_events(credit, anomaly, swaps_dir)
+
+        assert counts["borrows"] == 3
+        assert counts["repays"] == 1
+        # Alice should have a profile (returned as dict by get_profile)
+        alice = credit.get_profile("0xAlice")
+        assert alice is not None
+        assert alice["total_borrows"] == 2  # 2 borrow events
+
+    def test_ingests_flash_loans_into_anomaly(self, tmp_path: Path):
+        """flash_loans are fed to AnomalyDetectionEngine."""
+        from credit_scoring import CreditScoringEngine
+        from scoring_engine import AnomalyDetectionEngine
+
+        data_output = tmp_path / "data_output"
+        swaps_dir = data_output / "uniswap" / "swaps"
+        swaps_dir.mkdir(parents=True)
+
+        fl_dir = data_output / "aave" / "flash_loans"
+        fl_dir.mkdir(parents=True)
+        # amount > 10^21 should trigger flash_loan_attack anomaly
+        df_fl = pl.DataFrame({
+            "initiator": ["0xAttacker"],
+            "amount": [2e21],
+            "total_fee": [1e18],
+            "timestamp": [5000],
+        })
+        df_fl.write_parquet(str(fl_dir / "chunk_00000.parquet"))
+
+        credit = CreditScoringEngine()
+        anomaly = AnomalyDetectionEngine()
+        counts = _ingest_aave_events(credit, anomaly, swaps_dir)
+
+        assert counts["flash_loans"] == 1
+        assert len(anomaly.detected_anomalies) == 1
+        assert anomaly.detected_anomalies[0]["type"] == "flash_loan_attack"
+

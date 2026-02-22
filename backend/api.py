@@ -10,8 +10,15 @@ import sys
 from pathlib import Path
 from typing import Any
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv(Path(__file__).resolve().parent / ".env")
+except ImportError:
+    pass
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 import uvicorn
 
@@ -21,6 +28,7 @@ import ml_pipeline
 from credit_scoring import CreditScoringEngine
 from fraud_detector import FraudDetector
 from zk_prover import generate_credit_proof
+from report_generator import generate_audit_pdf
 
 logging.basicConfig(
     level=logging.INFO,
@@ -77,6 +85,10 @@ class SimulationRequest(BaseModel):
         default=False,
         description="run the agentic ai whale alongside the simulation",
     )
+    enable_llm_agents: bool = Field(
+        default=False,
+        description="enable LLM-powered institutional agent personas during simulation",
+    )
     crash_workers: int = Field(
         default=4,
         ge=1,
@@ -99,12 +111,29 @@ class SimulationRequest(BaseModel):
         gt=0,
         description="initial amm pool liquidity",
     )
-    max_rows: int = Field(
-        default=10_000,
+    max_rows: int | None = Field(
+        default=500_000,
         ge=1_000,
-        le=500_000,
-        description="max swap events to process (default 10k, max 500k)",
+        le=5_000_000,
+        description="max swap events to process (default: 500K for safety)",
     )
+    attack_type: str | None = Field(
+        default=None,
+        description="attack scenario type: flash_loan_drain, oracle_manipulation, "
+                    "high_liquidity, agentic_whale, sandwich.  "
+                    "adjusts slippage thresholds and scaling per attack profile.",
+    )
+
+    @field_validator("attack_type")
+    @classmethod
+    def validate_attack_type(cls, v: str | None) -> str | None:
+        valid = {
+            None, "flash_loan_drain", "oracle_manipulation",
+            "high_liquidity", "agentic_whale", "sandwich",
+        }
+        if v not in valid:
+            raise ValueError(f"invalid attack_type: {v!r}")
+        return v
 
 
 class SlippageCurve(BaseModel):
@@ -125,6 +154,7 @@ class SimulationResponse(BaseModel):
     time_to_drain: float
     total_gas: int
     impermanent_loss_pct: float
+    impermanent_loss_sign: str = "loss"
     layer1_seconds: float
     layer2_seconds: float
     slippage_curve: list[SlippageCurve]
@@ -152,6 +182,32 @@ class SimulationResponse(BaseModel):
     mev_share_rebates: float = 0.0
     circuit_breaker_triggered: bool = False
     circuit_breaker_step: int | None = None
+
+    # ── AI & ML model metadata ────────────────────────────────────────
+    ai_models_used: list[str] = []
+    ml_anomaly_summary: dict[str, Any] | None = None
+    llm_agent_rounds: list[dict[str, Any]] | None = None
+
+    # ── bad debt / socialized loss ────────────────────────────────────
+    bad_debt_total: float = 0.0
+    bad_debt_events: int = 0
+
+    # ── L2 sequencer downtime simulation ──────────────────────────────
+    sequencer_downtime_events: list[dict[str, Any]] = []
+
+    # ── governance attack simulation ──────────────────────────────────
+    governance_attack_results: list[dict[str, Any]] = []
+
+    # ── historical data ingestion ──────────────────────────────────
+    aave_events_ingested: int = 0
+    aave_event_breakdown: dict[str, int] = {}
+
+    # ── ZK-SBT privacy layer ─────────────────────────────────────────
+    zk_sbt_enabled: bool = False
+
+    # ── attack scenario metadata ──────────────────────────────────────
+    attack_type: str = "default"
+    slippage_threshold: float = 15.0
 
 
 class TopologyNode(BaseModel):
@@ -213,18 +269,23 @@ def _load_topology() -> dict[str, Any]:
 def _build_slippage_curve(
     base_volume: float,
     base_slippage: float,
+    pool_price: float = 2000.0,
+    pool_liquidity: float = 1e12,
     points: int = 20,
 ) -> list[SlippageCurve]:
-    """generate a slippage curve by scaling volume around the base."""
+    """generate a slippage curve by scaling volume around the base.
+
+    uses the actual pool price and liquidity from the simulation instead
+    of hardcoded values, so different presets produce different curves.
+    """
     from encs_rust import AMMPool
 
-    pool = AMMPool.from_price(2000.0, 1e12)
     curve: list[SlippageCurve] = []
 
     for i in range(1, points + 1):
         frac = i / points
         vol = base_volume * frac * 2.0
-        pool_copy = AMMPool.from_price(2000.0, 1e12)
+        pool_copy = AMMPool.from_price(pool_price, pool_liquidity)
         _, _, slip = pool_copy.execute_swap(vol, True)
         curve.append(SlippageCurve(volume=vol, slippage_pct=slip))
 
@@ -331,7 +392,7 @@ async def explain_node_endpoint(node_id: str, top_k: int = 5):
 # ── concurrency guard: only one simulation at a time ─────────────────
 _simulation_lock: asyncio.Lock | None = None
 # base timeout for sampled runs; scales up when using the full dataset
-_BASE_TIMEOUT = 240  # seconds
+_BASE_TIMEOUT = 600  # seconds
 _FULL_DATASET_TIMEOUT = 900  # 15 min — 23.5 M rows take a while
 
 
@@ -370,6 +431,9 @@ async def simulate(req: SimulationRequest):
                         num_workers=req.num_workers,
                         max_rows=req.max_rows,
                         pool_liquidity=req.pool_liquidity,
+                        pool_price=req.pool_price,
+                        enable_llm_agents=req.enable_llm_agents,
+                        attack_type=req.attack_type,
                     ),
                 ),
                 timeout=timeout,
@@ -386,13 +450,16 @@ async def simulate(req: SimulationRequest):
             raise HTTPException(status_code=500, detail=f"simulation error: {exc}")
 
     # cache fraud & credit summaries for standalone endpoints
-    global _last_fraud_summary, _last_credit_summary
+    global _last_fraud_summary, _last_credit_summary, _last_full_metrics
     _last_fraud_summary = metrics.get("fraud_summary")
     _last_credit_summary = metrics.get("credit_scores")
+    _last_full_metrics = metrics
 
     slippage_curve = _build_slippage_curve(
         base_volume=req.flash_loan_volume,
         base_slippage=metrics.get("max_slippage", 0.0),
+        pool_price=req.pool_price,
+        pool_liquidity=req.pool_liquidity,
     )
 
     llm_results: list[dict[str, Any]] | None = None
@@ -429,6 +496,7 @@ async def simulate(req: SimulationRequest):
         time_to_drain=metrics.get("time_to_drain", 0.0),
         total_gas=int(metrics.get("total_gas", 0)),
         impermanent_loss_pct=metrics.get("impermanent_loss_pct", 0.0),
+        impermanent_loss_sign=metrics.get("impermanent_loss_sign", "loss"),
         layer1_seconds=metrics.get("layer1_seconds", 0.0),
         layer2_seconds=metrics.get("layer2_seconds", 0.0),
         slippage_curve=slippage_curve,
@@ -446,6 +514,18 @@ async def simulate(req: SimulationRequest):
         mev_share_rebates=metrics.get("mev_share_rebates", 0.0),
         circuit_breaker_triggered=cb_triggered,
         circuit_breaker_step=cb_step,
+        ai_models_used=metrics.get("ai_models_used", []),
+        ml_anomaly_summary=metrics.get("ml_anomaly_summary"),
+        llm_agent_rounds=metrics.get("llm_agent_rounds"),
+        bad_debt_total=metrics.get("bad_debt_total", 0.0),
+        bad_debt_events=metrics.get("bad_debt_events", 0),
+        sequencer_downtime_events=metrics.get("sequencer_downtime_events", []),
+        governance_attack_results=metrics.get("governance_attack_results", []),
+        zk_sbt_enabled=metrics.get("zk_sbt_enabled", False),
+        aave_events_ingested=int(metrics.get("aave_events_ingested", 0)),
+        aave_event_breakdown=metrics.get("aave_event_breakdown", {}),
+        attack_type=metrics.get("attack_type", "default"),
+        slippage_threshold=metrics.get("slippage_threshold", 15.0),
     )
 
 
@@ -454,6 +534,7 @@ async def simulate(req: SimulationRequest):
 # Cache from last simulation run
 _last_fraud_summary: dict[str, Any] | None = None
 _last_credit_summary: dict[str, Any] | None = None
+_last_full_metrics: dict[str, Any] | None = None
 
 
 @app.get("/fraud/summary")
@@ -525,6 +606,31 @@ async def get_credit_zk_proof(address: str):
         raise HTTPException(status_code=500, detail=f"zk proof error: {exc}")
 
 
+# ── PDF audit report endpoint ────────────────────────────────────────
+
+@app.get("/report/pdf")
+async def download_audit_report():
+    """Generate and return a PDF institutional audit report from the
+    latest simulation run."""
+    if _last_full_metrics is None:
+        raise HTTPException(
+            status_code=404,
+            detail="no simulation data available — run a simulation first",
+        )
+    try:
+        pdf_bytes = bytes(generate_audit_pdf(_last_full_metrics))
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": "attachment; filename=audit_report.pdf"
+            },
+        )
+    except Exception as exc:
+        LOG.error("pdf report generation failed: %s", exc)
+        raise HTTPException(status_code=500, detail=f"report generation error: {exc}")
+
+
 # ── chat endpoint (for Chatbot component) ────────────────────────────
 
 class ChatRequest(BaseModel):
@@ -587,7 +693,7 @@ async def chat_with_assistant(req: ChatRequest):
         response = await loop.run_in_executor(
             None,
             lambda: litellm.completion(
-                model=os.environ.get("LITELLM_MODEL", "gpt-3.5-turbo"),
+                model="groq/openai/gpt-oss-20b",
                 messages=llm_messages,
                 max_tokens=512,
                 temperature=0.7,

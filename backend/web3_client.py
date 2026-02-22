@@ -197,6 +197,47 @@ def liquidate(
     )
 
 
+def parse_liquidation_events(pool: Contract, receipt: TxReceipt) -> dict[str, Any]:
+    """Parse Liquidated / PartialLiquidated events from a liquidation tx receipt.
+
+    Returns a dict with:
+      - full: bool — True if full liquidation, False if partial
+      - collateral_seized: int — collateral seized (wei)
+      - debt_repaid: int — debt repaid (wei), 0 for full liquidation
+
+    Uses errors=DISCARD to silently skip logs from other contracts/events
+    (e.g. InterestAccrued, OraclePriceUpdated) that would otherwise cause
+    MismatchedABI warnings.
+    """
+    from web3.logs import DISCARD
+
+    result: dict[str, Any] = {"full": True, "collateral_seized": 0, "debt_repaid": 0}
+
+    try:
+        partial_logs = pool.events.PartialLiquidated().process_receipt(receipt, errors=DISCARD)
+        if partial_logs:
+            log = partial_logs[0]  # take first event
+            result["full"] = False
+            result["collateral_seized"] = log["args"].get("seized", 0)
+            result["debt_repaid"] = log["args"].get("debtRepaid", 0)
+            return result
+    except Exception:
+        pass
+
+    try:
+        full_logs = pool.events.Liquidated().process_receipt(receipt, errors=DISCARD)
+        if full_logs:
+            log = full_logs[0]
+            result["full"] = True
+            result["collateral_seized"] = log["args"].get("seized", 0)
+            result["debt_repaid"] = 0
+            return result
+    except Exception:
+        pass
+
+    return result
+
+
 def trigger_flash_loan_attack(
     w3: Web3,
     exploit: Contract,
@@ -219,10 +260,11 @@ def get_health_factor(w3: Web3, pool: Contract, user_address: str) -> int:
 
 def get_position(w3: Web3, pool: Contract, user_address: str) -> dict:
     """query a user's collateral and debt."""
-    collateral, debt = pool.functions.positions(
+    result = pool.functions.positions(
         Web3.to_checksum_address(user_address)
     ).call()
-    return {"collateral": collateral, "debt": debt}
+    # struct Position { collateral, debt, lastInterestTimestamp }
+    return {"collateral": result[0], "debt": result[1]}
 
 
 def get_utilization_rate(w3: Web3, pool: Contract) -> int:
@@ -238,6 +280,16 @@ def get_interest_rate(w3: Web3, pool: Contract) -> int:
 def advance_blocks(w3: Web3, count: int) -> None:
     """advance the Anvil chain by *count* blocks for interest accrual."""
     w3.provider.make_request("anvil_mine", [hex(count)])
+
+
+def advance_time(w3: Web3, seconds: int) -> None:
+    """advance the Anvil chain timestamp by *seconds* and mine a block.
+
+    Used with the timestamp-based interest accrual in VulnerableLendingPool
+    to produce accurate APY calculations regardless of block speed.
+    """
+    w3.provider.make_request("evm_increaseTime", [seconds])
+    w3.provider.make_request("evm_mine", [])
 
 
 def record_credit_event(
@@ -316,6 +368,24 @@ def deploy_full_stack(url: str = ANVIL_URL, initial_oracle_price: int = 10**18) 
     except Exception:
         pass  # ZK artifacts may not be compiled yet
 
+    # ── ZK-SBT (requires verifier) ──────────────────────────────────
+    zk_sbt = None
+    if verifier:
+        try:
+            zk_sbt, _ = deploy_contract(w3, "ZKSoulboundToken", admin_key, verifier.address)
+        except Exception:
+            pass
+
+    # ── Governance DAO ───────────────────────────────────────────────
+    gov_token = None
+    gov_dao = None
+    try:
+        initial_supply = w3.to_wei(1_000_000, "ether")  # 1M GOV tokens
+        gov_token, _ = deploy_contract(w3, "GovernanceToken", admin_key, initial_supply)
+        gov_dao, _ = deploy_contract(w3, "GovernanceDAO", admin_key, gov_token.address)
+    except Exception:
+        pass
+
     result = {
         "w3": w3,
         "registry": registry,
@@ -337,7 +407,104 @@ def deploy_full_stack(url: str = ANVIL_URL, initial_oracle_price: int = 10**18) 
         result["addresses"]["verifier"] = verifier.address
         result["addresses"]["router"] = router.address
 
+    if zk_sbt:
+        result["zk_sbt"] = zk_sbt
+        result["addresses"]["zk_sbt"] = zk_sbt.address
+
+    if gov_token and gov_dao:
+        result["gov_token"] = gov_token
+        result["gov_dao"] = gov_dao
+        result["addresses"]["gov_token"] = gov_token.address
+        result["addresses"]["gov_dao"] = gov_dao.address
+
     return result
+
+
+def mint_sbt(
+    w3: Web3,
+    sbt_contract: Contract,
+    admin_key: str,
+    to_address: str,
+    proof_a: list,
+    proof_b: list,
+    proof_c: list,
+    pub_signals: list,
+) -> TxReceipt:
+    """Mint a ZK-Soulbound Token after proof verification."""
+    return _send_tx(
+        w3, sbt_contract, "mint", admin_key,
+        Web3.to_checksum_address(to_address),
+        proof_a, proof_b, proof_c, pub_signals,
+    )
+
+
+def transfer_gov_tokens(
+    w3: Web3,
+    gov_token: Contract,
+    from_key: str,
+    to_address: str,
+    amount: int,
+) -> TxReceipt:
+    """Transfer governance tokens for voting power distribution."""
+    return _send_tx(
+        w3, gov_token, "transfer", from_key,
+        Web3.to_checksum_address(to_address), amount,
+    )
+
+
+def create_proposal(
+    w3: Web3,
+    dao: Contract,
+    proposer_key: str,
+    description: str,
+    target: str,
+    call_data: bytes,
+) -> tuple[TxReceipt, int]:
+    """Create a governance proposal. Returns (receipt, proposal_id)."""
+    receipt = _send_tx(
+        w3, dao, "propose", proposer_key,
+        description,
+        Web3.to_checksum_address(target),
+        call_data,
+    )
+    # extract proposal ID from ProposalCreated event
+    try:
+        logs = dao.events.ProposalCreated().process_receipt(receipt)
+        pid = logs[0]["args"]["id"] if logs else 0
+    except Exception:
+        pid = 0
+    return receipt, pid
+
+
+def vote_proposal(
+    w3: Web3,
+    dao: Contract,
+    voter_key: str,
+    proposal_id: int,
+    support: bool,
+) -> TxReceipt:
+    """Cast a vote on a governance proposal."""
+    return _send_tx(w3, dao, "vote", voter_key, proposal_id, support)
+
+
+def finalize_proposal(
+    w3: Web3,
+    dao: Contract,
+    caller_key: str,
+    proposal_id: int,
+) -> TxReceipt:
+    """Finalize voting on a proposal after the period ends."""
+    return _send_tx(w3, dao, "finalize", caller_key, proposal_id)
+
+
+def execute_proposal(
+    w3: Web3,
+    dao: Contract,
+    caller_key: str,
+    proposal_id: int,
+) -> TxReceipt:
+    """Execute a passed governance proposal."""
+    return _send_tx(w3, dao, "execute", caller_key, proposal_id)
 
 
 def deploy_full_stack_on_port(port: int) -> dict:

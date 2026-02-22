@@ -29,7 +29,7 @@ logging.basicConfig(
 LOG = logging.getLogger("agentic_attacker")
 
 ANVIL_URL = "http://127.0.0.1:8545"
-DEFAULT_MODEL = "groq/llama-3.1-8b-instant"
+DEFAULT_MODEL = "groq/openai/gpt-oss-20b"
 MAX_ROUNDS = 10
 SLIPPAGE_THRESHOLD = 15.0
 DEFAULT_LIQUIDITY = 1e12

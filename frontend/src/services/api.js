@@ -64,9 +64,11 @@ export function runSimulation(params = {}) {
     synthetic_oracle_lag_ms: params.oracleLagMs           ?? 500,
     num_workers:             params.numWorkers            ?? 4,
     enable_llm_attacker:     params.enableLlmAttacker     ?? false,
+    enable_llm_agents:       params.enableLlmAgents       ?? false,
     llm_rounds:              params.llmRounds             ?? 5,
     pool_price:              params.poolPrice             ?? 2000,
     pool_liquidity:          params.poolLiquidity         ?? 1e12,
+    attack_type:             params.attackType            ?? null,
   };
   // Only include max_rows when explicitly set (null = use entire dataset)
   if (params.maxRows != null) {

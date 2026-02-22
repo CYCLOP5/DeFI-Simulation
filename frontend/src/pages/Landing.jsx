@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { motion, useScroll, useTransform, AnimatePresence } from "framer-motion";
 import { Link } from "react-router-dom";
+import FeatureCard from "../components/FeatureCard";
 import SplashScreen from "../components/SplashScreen";
 import {
   Network,
@@ -14,6 +15,11 @@ import {
   AlertTriangle,
   Terminal,
   GitBranch,
+  ShieldCheck,
+  Lock,
+  FileText,
+  MessageSquare,
+  Blocks,
 } from "lucide-react";
 import HeroGlobe from "../components/HeroGlobe";
 import Footer from "../components/Footer";
@@ -256,7 +262,7 @@ export default function Landing() {
         </motion.div>
 
         {/* Radial overlay */}
-        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_70%_50%,transparent_0%,#050505_65%)]" />
+        <div className="absolute inset-0 hero-radial-overlay" />
 
         {/* Scanline effect */}
         <div className="absolute inset-0 scanline pointer-events-none" />
@@ -279,7 +285,7 @@ export default function Landing() {
                 <span className="relative rounded-full h-2 w-2 bg-crisis-red" />
               </span>
               <span className="text-[10px] font-[family-name:var(--font-mono)] text-crisis-red tracking-[0.2em] uppercase">
-                DeFi Proving Ground
+                DeFi Risk Intelligence
               </span>
             </motion.div>
 
@@ -290,7 +296,7 @@ export default function Landing() {
               transition={{ duration: 0.8, delay: 0.3, ease: [0.22, 1, 0.36, 1] }}
               className="font-[family-name:var(--font-display)] text-5xl sm:text-7xl lg:text-8xl font-bold leading-[0.92] tracking-tight"
             >
-              <span className="block text-white/90">REDLINE:</span>
+              <span className="block text-text-primary">REDLINE:</span>
               <span className="block mt-2">
                 <span style={{ color: '#15e48c' }}>
                   Controlled Crash
@@ -310,12 +316,13 @@ export default function Landing() {
               transition={{ duration: 0.7, delay: 0.6 }}
               className="mt-8 max-w-xl text-base text-text-secondary leading-relaxed"
             >
-              Subject DeFi protocols to high-fidelity stress tests.
-              Our{" "}
-              <span className="text-stability-green font-medium">Rust Engine</span>{" "}
-              runs 10,000 Monte Carlo simulations in under 2 seconds, while the{" "}
-              <span className="text-data-blue font-medium">ST-GNN</span>{" "}
-              maps contagion across a 13-dimensional feature space.
+              Map the invisible fault-lines in DeFi protocols.
+              Simulate flash loan attacks across{" "}
+              <span className="text-stability-green font-medium">smart contracts</span>,
+              predict liquidation cascades with{" "}
+              <span className="text-data-blue font-medium">Graph Neural Networks</span>,
+              and stress-test with{" "}
+              <span className="text-crisis-red font-medium">Agentic AI</span> adversaries.
             </motion.p>
 
             {/* CTAs */}
@@ -375,7 +382,7 @@ export default function Landing() {
             { value: "$1T+", label: "TVL Modeled", icon: TrendingDown, color: "text-crisis-red" },
             { value: "13-dim", label: "GNN Feature Space", icon: BrainCircuit, color: "text-data-blue" },
             { value: "<1s", label: "Rust Simulation", icon: Zap, color: "text-stability-green" },
-          ].map(({ value, label, icon: Icon, color }, i) => ( // Added 'color' here
+          ].map(({ value, label, icon: Icon, color }, i) => (
             <FadeUp key={label} delay={i * 0.1}>
               <div className="flex flex-col items-center gap-2 p-8 md:p-10 text-center">
                 <Icon className="h-4 w-4 text-text-muted mb-1" />
@@ -405,7 +412,7 @@ export default function Landing() {
           </motion.div>
 
           {/* Optional: Add a subtle radial gradient overlay to fade the globe edges into the background */}
-          <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,transparent_0%,#000_70%)] opacity-60" />
+          <div className="absolute inset-0 pillars-radial-overlay opacity-60" />
         </div>
 
         {/* 2. Foreground Layer: Feature Cards */}
@@ -463,6 +470,70 @@ export default function Landing() {
               borderClass="glow-border-red"
               art={<ComplianceArt />}
               delay={0.3}
+            />
+            <FeatureCard
+              icon={ShieldCheck}
+              title="Credit Scoring Engine"
+              subtitle="Solidity"
+              description="Dynamic 4-component credit scoring (repayment, collateral, exposure, interaction) with 7 tiers from AAA to C — both off-chain and on-chain via Solidity."
+              color="green"
+              delay={0.4}
+            />
+            <FeatureCard
+              icon={AlertTriangle}
+              title="Fraud Detection AI"
+              subtitle="ML"
+              description="5-pattern detection engine: wash trading (Shannon entropy), oracle manipulation (z-score), flash loan attacks, liquidity poisoning, and pump-dump schemes."
+              color="red"
+              delay={0.5}
+            />
+            <FeatureCard
+              icon={Lock}
+              title="Zero-Knowledge Proofs"
+              subtitle="ZK-SNARK"
+              description="Groth16 ZK proofs for private order commitments and credit tier privacy — Poseidon hash, Circom circuits, and on-chain verification."
+              color="purple"
+              delay={0.6}
+            />
+            <FeatureCard
+              icon={Blocks}
+              title="Smart Contract Suite"
+              subtitle="EVM"
+              description="11 Solidity contracts: lending pools, perpetual futures, options vaults (Black-Scholes), governance DAO, identity registry with 8 RBAC roles."
+              color="blue"
+              delay={0.7}
+            />
+            <FeatureCard
+              icon={FileText}
+              title="AI Audit Reports"
+              subtitle="LLM"
+              description="Institutional-grade PDF audit reports with themed layout, 11 sections, and LLM-powered AI Insight commentary alongside companion Markdown."
+              color="green"
+              delay={0.8}
+            />
+            <FeatureCard
+              icon={MessageSquare}
+              title="AI Chat Assistant"
+              subtitle="RAG"
+              description="LLM-powered DeFi risk analysis assistant that contextualises simulation results, explains contagion pathways, and answers protocol-specific queries."
+              color="blue"
+              delay={0.9}
+            />
+            <FeatureCard
+              icon={Shield}
+              title="Governance Attack Sim"
+              subtitle="DAO"
+              description="Simulates hostile governance proposals, flash-loan vote buying, and L2 sequencer downtime — surfaces cascade liquidations and queued TX impact."
+              color="red"
+              delay={1.0}
+            />
+            <FeatureCard
+              icon={TrendingDown}
+              title="Derivatives Pricing"
+              subtitle="Quant"
+              description="Black-Scholes options pricing and perpetual futures with hourly funding rates, 20× leverage, and maintenance margin liquidation engine."
+              color="purple"
+              delay={1.1}
             />
           </div>
         </div>

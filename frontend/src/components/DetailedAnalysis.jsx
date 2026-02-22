@@ -13,6 +13,13 @@ import {
   ChevronUp,
   Users,
   Square,
+  Zap,
+  Brain,
+  Lock,
+  Vote,
+  Wifi,
+  WifiOff,
+  Cpu,
 } from "lucide-react";
 import GlassPanel from "./GlassPanel";
 import { cn, formatUSD } from "../lib/utils";
@@ -31,6 +38,9 @@ import {
   CartesianGrid,
   Legend,
   ComposedChart,
+  ScatterChart,
+  Scatter,
+  ZAxis,
 } from "recharts";
 
 /* ── Shared chart tooltip style ─────────────────────────────── */
@@ -94,6 +104,478 @@ function Section({ title, icon: Icon, children, defaultOpen = true }) {
         )}
       </AnimatePresence>
     </div>
+  );
+}
+
+/* ════════════════════════════════════════════════════════════════
+   DEFI SIMULATION DETAIL PANEL
+   ════════════════════════════════════════════════════════════════ */
+function DeFiDetail({ results }) {
+  if (!results) return null;
+
+  const curve = results.slippage_curve ?? [];
+  const anomalies = results.anomalies ?? [];
+  const creditProfiles = results.credit_scores?.profiles ?? [];
+  const interestSnaps = results.interest_snapshots ?? [];
+  const zkProofs = results.zk_credit_proofs ?? [];
+  const llmRounds = results.llm_attacker_results ?? [];
+  const llmAgentRounds = results.llm_agent_rounds ?? [];
+  const mlSummary = results.ml_anomaly_summary ?? {};
+  const sequencerEvents = results.sequencer_downtime_events ?? [];
+  const govAttacks = results.governance_attack_results ?? [];
+  const badDebtEvents = results.bad_debt_events ?? 0;
+  const badDebtTotal = results.bad_debt_total ?? 0;
+
+  /* -- slippage curve chart data -- */
+  const curveData = curve.map((pt, i) => ({
+    idx: i + 1,
+    volume: pt.volume,
+    volLabel: pt.volume >= 1e6 ? `${(pt.volume / 1e6).toFixed(1)}M` : `${(pt.volume / 1e3).toFixed(0)}K`,
+    slippage: (pt.slippage_pct * 100),
+  }));
+
+  /* -- interest timeline -- */
+  const interestData = interestSnaps.map((s, i) => ({
+    step: i + 1,
+    utilization: (s.utilization_rate ?? 0) * 100,
+    interestRate: (s.interest_rate ?? 0) * 100,
+  }));
+
+  return (
+    <>
+      {/* ── Key Metrics ── */}
+      <Section title="Simulation Summary" icon={BarChart3} defaultOpen={true}>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <StatCard label="Max Slippage" value={`${(results.max_slippage ?? 0).toFixed(2)}%`} icon={TrendingDown} color="text-crisis-red" />
+          <StatCard label="Mean Slippage" value={`${(results.mean_slippage ?? 0).toFixed(3)}%`} icon={TrendingDown} color="text-amber-warn" />
+          <StatCard label="Total Events" value={(results.total_events ?? 0).toLocaleString()} icon={BarChart3} color="text-data-blue" />
+          <StatCard label="Breaches (>15%)" value={results.total_breaches ?? 0} icon={AlertTriangle} color="text-crisis-red" />
+          <StatCard label="Liquidations" value={results.total_liquidated ?? 0} icon={Flame} color="text-crisis-red" />
+          <StatCard label="Time-to-Drain" value={`${(results.time_to_drain ?? 0).toFixed(1)}s`} icon={TrendingDown} color="text-amber-warn" />
+          <StatCard label="Total Gas" value={(results.total_gas ?? 0).toLocaleString()} icon={Flame} color="text-text-secondary" />
+          <StatCard label="IL (V3)" value={`${(results.impermanent_loss_sign ?? "loss") === "loss" ? "−" : ""}${(results.impermanent_loss_pct ?? 0).toFixed(4)}%`} icon={TrendingDown} color="text-neon-purple" />
+        </div>
+
+        {/* Advanced metrics row */}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3">
+          {results.contagion_cascades > 0 && (
+            <StatCard label="Contagion Cascades" value={results.contagion_cascades} icon={Globe} color="text-crisis-red" />
+          )}
+          {results.jit_events > 0 && (
+            <StatCard label="JIT Events" value={results.jit_events} icon={Zap} color="text-stability-green" />
+          )}
+          {results.jit_fees_total > 0 && (
+            <StatCard label="JIT Fees" value={results.jit_fees_total.toFixed(4)} icon={DollarSign} color="text-stability-green" />
+          )}
+          {results.mev_share_rebates > 0 && (
+            <StatCard label="MEV-Share Rebates" value={results.mev_share_rebates.toFixed(4)} icon={Shield} color="text-amber-warn" />
+          )}
+          {results.circuit_breaker_triggered && (
+            <StatCard label="Circuit Breaker" value={`Step ${results.circuit_breaker_step ?? "?"}`} icon={AlertTriangle} color="text-crisis-red" />
+          )}
+          {results.anomalies_count > 0 && (
+            <StatCard label="Anomalies" value={results.anomalies_count} icon={AlertTriangle} color="text-amber-warn" />
+          )}
+        </div>
+      </Section>
+
+      {/* ── Slippage Curve ── */}
+      {curveData.length > 1 && (
+        <Section title="Slippage Curve" icon={TrendingDown} defaultOpen={true}>
+          <ResponsiveContainer width="100%" height={280}>
+            <AreaChart data={curveData}>
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
+              <XAxis dataKey="volLabel" tick={{ fill: "#555566", fontSize: 10 }} axisLine={false} tickLine={false} />
+              <YAxis tickFormatter={(v) => `${v.toFixed(1)}%`} tick={{ fill: "#555566", fontSize: 10 }} axisLine={false} tickLine={false} width={50} />
+              <Tooltip contentStyle={tooltipStyle} labelStyle={{ color: "#888" }} formatter={(v) => [`${v.toFixed(3)}%`, "Slippage"]} />
+              <Area type="monotone" dataKey="slippage" stroke="#ff2a6d" fill="url(#slippageGrad)" strokeWidth={2} />
+              <defs>
+                <linearGradient id="slippageGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#ff2a6d" stopOpacity={0.3} />
+                  <stop offset="100%" stopColor="#ff2a6d" stopOpacity={0} />
+                </linearGradient>
+              </defs>
+            </AreaChart>
+          </ResponsiveContainer>
+        </Section>
+      )}
+
+      {/* ── Interest Rate Timeline ── */}
+      {interestData.length > 1 && (
+        <Section title="Interest Rate vs Utilization" icon={TrendingDown} defaultOpen={false}>
+          <ResponsiveContainer width="100%" height={250}>
+            <ComposedChart data={interestData}>
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
+              <XAxis dataKey="step" tick={{ fill: "#555566", fontSize: 10 }} axisLine={false} tickLine={false} />
+              <YAxis yAxisId="left" tickFormatter={(v) => `${v.toFixed(0)}%`} tick={{ fill: "#555566", fontSize: 10 }} axisLine={false} tickLine={false} width={45} />
+              <YAxis yAxisId="right" orientation="right" tickFormatter={(v) => `${v.toFixed(1)}%`} tick={{ fill: "#555566", fontSize: 10 }} axisLine={false} tickLine={false} width={45} />
+              <Tooltip contentStyle={tooltipStyle} labelStyle={{ color: "#888" }} />
+              <Legend wrapperStyle={{ fontSize: 10 }} />
+              <Bar yAxisId="left" dataKey="utilization" fill="#05d5fa" name="Utilization %" radius={[3, 3, 0, 0]} opacity={0.6} />
+              <Line yAxisId="right" type="monotone" dataKey="interestRate" stroke="#ff2a6d" name="Interest Rate %" strokeWidth={2} dot={false} />
+            </ComposedChart>
+          </ResponsiveContainer>
+        </Section>
+      )}
+
+      {/* ── Credit Score Profiles ── */}
+      {creditProfiles.length > 0 && (
+        <Section title="Credit Score Profiles" icon={Shield} defaultOpen={false}>
+          <div className="overflow-auto">
+            <table className="w-full text-xs font-[family-name:var(--font-mono)]">
+              <thead>
+                <tr className="border-b border-border text-text-muted uppercase tracking-wider">
+                  <th className="py-2 px-2 text-left">Address</th>
+                  <th className="py-2 px-2 text-center">Score</th>
+                  <th className="py-2 px-2 text-center">Tier</th>
+                  <th className="py-2 px-2 text-right">Borrow Mult.</th>
+                  <th className="py-2 px-2 text-right">Interest Mult.</th>
+                  <th className="py-2 px-2 text-right">Borrows</th>
+                  <th className="py-2 px-2 text-right">Repayments</th>
+                  <th className="py-2 px-2 text-right">Liquidations</th>
+                </tr>
+              </thead>
+              <tbody>
+                {creditProfiles.map((p, i) => {
+                  const score = p.score ?? p.credit_score ?? 0;
+                  const tier = p.tier ?? (score >= 800 ? "AAA" : score >= 700 ? "AA" : score >= 600 ? "A" : score >= 500 ? "BBB" : score >= 350 ? "BB" : "B");
+                  const tierColor = score >= 700 ? "text-stability-green" : score >= 500 ? "text-amber-warn" : "text-crisis-red";
+                  return (
+                    <tr key={i} className="border-b border-border/50">
+                      <td className="py-1.5 px-2 text-text-secondary">{(p.address ?? `Participant ${i + 1}`).slice(0, 10)}...</td>
+                      <td className="py-1.5 px-2 text-center">
+                        <div className="flex items-center gap-1.5 justify-center">
+                          <div className="w-16 h-1.5 rounded-full bg-white/10 overflow-hidden">
+                            <div className="h-full rounded-full bg-stability-green" style={{ width: `${(score / 1000) * 100}%` }} />
+                          </div>
+                          <span className="text-text-primary">{score}</span>
+                        </div>
+                      </td>
+                      <td className={cn("py-1.5 px-2 text-center font-bold", tierColor)}>{tier}</td>
+                      <td className="py-1.5 px-2 text-right text-text-secondary">{(p.borrow_multiplier ?? 1).toFixed(2)}x</td>
+                      <td className="py-1.5 px-2 text-right text-text-secondary">{(p.interest_multiplier ?? 1).toFixed(2)}x</td>
+                      <td className="py-1.5 px-2 text-right">{p.total_borrows ?? 0}</td>
+                      <td className="py-1.5 px-2 text-right text-stability-green">{p.total_repayments ?? 0}</td>
+                      <td className="py-1.5 px-2 text-right text-crisis-red">{p.total_liquidations ?? 0}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </Section>
+      )}
+
+      {/* ── ZK Credit Proofs ── */}
+      {zkProofs.length > 0 && (
+        <Section title="ZK Credit Proofs" icon={Shield} defaultOpen={false}>
+          <div className="space-y-2">
+            {zkProofs.map((proof, i) => (
+              <div key={i} className="glass rounded-lg p-3 flex items-center justify-between text-[11px] font-[family-name:var(--font-mono)]">
+                <div className="flex items-center gap-3">
+                  <span className="text-text-muted">{(proof.address ?? "").slice(0, 12)}...</span>
+                  <span className={cn(
+                    "px-2 py-0.5 rounded text-[10px] font-bold",
+                    proof.tier === "AAA" || proof.tier === "AA" ? "bg-stability-green/20 text-stability-green" :
+                    proof.tier === "A" || proof.tier === "BBB" ? "bg-amber-warn/20 text-amber-warn" :
+                    "bg-crisis-red/20 text-crisis-red"
+                  )}>
+                    {proof.tier}
+                  </span>
+                </div>
+                <span className={(proof.verified ?? proof.proof_valid) ? "text-stability-green" : "text-crisis-red"}>
+                  {(proof.verified ?? proof.proof_valid) ? "✓ Verified" : "✗ Invalid"}
+                </span>
+              </div>
+            ))}
+          </div>
+        </Section>
+      )}
+
+      {/* ── LLM Attacker Rounds ── */}
+      {llmRounds.length > 0 && (
+        <Section title="LLM Attacker — Round-by-Round" icon={Flame} defaultOpen={false}>
+          <div className="space-y-2 max-h-96 overflow-auto scrollbar-thin">
+            {llmRounds.map((round, i) => (
+              <div key={i} className="glass rounded-lg p-3 text-[11px] font-[family-name:var(--font-mono)]">
+                <div className="flex items-start gap-2">
+                  <span className="text-neon-purple font-bold shrink-0">R{i + 1}</span>
+                  {round.error ? (
+                    <span className="text-amber-warn">{round.error}</span>
+                  ) : (
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-white font-bold">{round.strategy || round.action || round.type || "Attack"}</span>
+                        {round.profit != null && <span className="text-stability-green">+{Number(round.profit).toFixed(2)} profit</span>}
+                        {round.slippage_pct != null && <span className="text-amber-warn">{Number(round.slippage_pct).toFixed(2)}% slip</span>}
+                        {round.amount != null && <span className="text-text-muted">vol: {Number(round.amount).toLocaleString()}</span>}
+                      </div>
+                      {round.details && <p className="text-text-muted">{String(round.details).slice(0, 200)}</p>}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </Section>
+      )}
+
+      {/* ── Anomaly Log ── */}
+      {anomalies.length > 0 && (
+        <Section title="Anomalies Detected" icon={AlertTriangle} defaultOpen={false}>
+          <div className="space-y-2 max-h-80 overflow-auto scrollbar-thin">
+            {anomalies.map((a, i) => {
+              const severityColor = a.severity === "CRITICAL" ? "text-crisis-red" :
+                a.severity === "HIGH" ? "text-crisis-red/80" :
+                a.severity === "MEDIUM" ? "text-amber-warn" : "text-text-muted";
+              return (
+                <div key={i} className="glass rounded-lg p-3 text-[11px] font-[family-name:var(--font-mono)]">
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className={cn("font-bold uppercase text-[10px]", severityColor)}>{a.severity}</span>
+                    <span className="text-white">{a.alert_type ?? a.type ?? "Anomaly"}</span>
+                    {a.confidence != null && <span className="text-text-muted">({(a.confidence * 100).toFixed(0)}% conf.)</span>}
+                  </div>
+                  <p className="text-text-secondary">{a.description ?? JSON.stringify(a).slice(0, 120)}</p>
+                </div>
+              );
+            })}
+          </div>
+        </Section>
+      )}
+
+      {/* ── Bad Debt Events ── */}
+      {(badDebtEvents > 0 || badDebtTotal > 0) && (
+        <Section title="Bad Debt / Socialized Loss" icon={DollarSign} defaultOpen={false}>
+          <div className="grid grid-cols-2 gap-3">
+            <StatCard label="Bad Debt Events" value={badDebtEvents} icon={AlertTriangle} color="text-crisis-red" />
+            <StatCard label="Total Bad Debt" value={`${badDebtTotal.toFixed(6)} ETH`} icon={DollarSign} color="text-crisis-red" />
+          </div>
+          <p className="text-xs text-text-muted mt-3 font-[family-name:var(--font-mono)]">
+            Bad debt occurs when liquidation is unprofitable — the seized collateral is worth less than the debt repaid plus gas costs.
+            This loss is socialized across all depositors.
+          </p>
+        </Section>
+      )}
+
+      {/* ── ML Anomaly Scatter Plot (IsolationForest) ── */}
+      {mlSummary.scores && mlSummary.scores.length > 0 && (
+        <Section title="ML Anomaly Detection — IsolationForest" icon={Cpu} defaultOpen={false}>
+          <ResponsiveContainer width="100%" height={280}>
+            <ScatterChart>
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
+              <XAxis dataKey="amount" name="Amount" tick={{ fill: "#555566", fontSize: 10 }} axisLine={false} tickLine={false} />
+              <YAxis dataKey="score" name="Anomaly Score" tick={{ fill: "#555566", fontSize: 10 }} axisLine={false} tickLine={false} domain={[-1, 1]} />
+              <ZAxis dataKey="z" range={[20, 200]} />
+              <Tooltip contentStyle={tooltipStyle} labelStyle={{ color: "#888" }} />
+              <Scatter
+                name="Normal"
+                data={mlSummary.scores.filter(s => s.label === 1).map(s => ({ amount: s.amount, score: s.score, z: 40 }))}
+                fill="#05d5fa"
+                opacity={0.5}
+              />
+              <Scatter
+                name="Anomaly"
+                data={mlSummary.scores.filter(s => s.label === -1).map(s => ({ amount: s.amount, score: s.score, z: 100 }))}
+                fill="#ff2a6d"
+                opacity={0.8}
+              />
+              <Legend wrapperStyle={{ fontSize: 10 }} />
+            </ScatterChart>
+          </ResponsiveContainer>
+          <div className="grid grid-cols-3 gap-3 mt-3">
+            <StatCard label="Total Scored" value={mlSummary.total_scored ?? mlSummary.scores.length} icon={BarChart3} color="text-data-blue" />
+            <StatCard label="Anomalies" value={mlSummary.anomaly_count ?? mlSummary.scores.filter(s => s.label === -1).length} icon={AlertTriangle} color="text-crisis-red" />
+            <StatCard label="Contamination" value={`${((mlSummary.contamination ?? 0.05) * 100).toFixed(1)}%`} icon={Shield} color="text-amber-warn" />
+          </div>
+        </Section>
+      )}
+
+      {/* ── AI Models Used ── */}
+      {results.ai_models_used && results.ai_models_used.length > 0 && (
+        <Section title="AI / ML Models Used" icon={Brain} defaultOpen={false}>
+          <div className="space-y-2">
+            {results.ai_models_used.map((model, i) => (
+              <div key={i} className="glass rounded-lg p-3 flex items-center gap-3 text-[11px] font-[family-name:var(--font-mono)]">
+                <div className="h-8 w-8 rounded-full bg-neon-purple/20 flex items-center justify-center shrink-0">
+                  <Cpu className="h-4 w-4 text-neon-purple" />
+                </div>
+                <span className="text-text-primary">{model}</span>
+              </div>
+            ))}
+          </div>
+        </Section>
+      )}
+
+      {/* ── LLM Institutional Agent Reasoning ── */}
+      {llmAgentRounds.length > 0 && (
+        <Section title="LLM Agent — Institutional Reasoning" icon={Brain} defaultOpen={false}>
+          <div className="space-y-2 max-h-96 overflow-auto scrollbar-thin">
+            {llmAgentRounds.map((round, i) => (
+              <div key={i} className="glass rounded-lg p-3 text-[11px] font-[family-name:var(--font-mono)]">
+                <div className="flex items-start gap-2">
+                  <span className="text-data-blue font-bold shrink-0">Round {round.round ?? i + 1}</span>
+                  <div className="space-y-1 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {round.strategy && <span className="text-white font-bold">{round.strategy}</span>}
+                      {round.order_amount != null && (
+                        <span className="text-stability-green">Amount: {Number(round.order_amount).toLocaleString()}</span>
+                      )}
+                      {round.zero_for_one != null && (
+                        <span className="text-text-muted">{round.zero_for_one ? "Sell" : "Buy"}</span>
+                      )}
+                    </div>
+                    {round.reasoning && (
+                      <p className="text-text-secondary leading-relaxed">{String(round.reasoning).slice(0, 300)}</p>
+                    )}
+                    {round.market_assessment && (
+                      <p className="text-text-muted italic">{String(round.market_assessment).slice(0, 200)}</p>
+                    )}
+                    {round.error && <span className="text-amber-warn">{round.error}</span>}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Section>
+      )}
+
+      {/* ── L2 Sequencer Downtime ── */}
+      {sequencerEvents.length > 0 && (
+        <Section title="L2 Sequencer Downtime Impact" icon={WifiOff} defaultOpen={false}>
+          {sequencerEvents.map((evt, i) => (
+            <div key={i} className="glass rounded-lg p-4 text-xs font-[family-name:var(--font-mono)] space-y-3 mb-3">
+              <div className="flex items-center gap-2 mb-2">
+                <span className={cn(
+                  "px-2 py-0.5 rounded text-[10px] font-bold uppercase",
+                  evt.severity === "critical" ? "bg-crisis-red/20 text-crisis-red" : "bg-amber-warn/20 text-amber-warn"
+                )}>
+                  {evt.severity}
+                </span>
+                <span className="text-text-muted">Sequencer Outage Simulation</span>
+              </div>
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                <StatCard label="Downtime" value={`${(evt.downtime_seconds / 60).toFixed(0)} min`} icon={WifiOff} color="text-crisis-red" />
+                <StatCard label="Queued Txs" value={evt.queued_transactions} icon={BarChart3} color="text-amber-warn" />
+                <StatCard label="Cascade Liquidations" value={evt.cascade_liquidations} icon={Flame} color="text-crisis-red" />
+              </div>
+              <div className="flex justify-between text-text-secondary">
+                <span>Stale Oracle Price</span>
+                <span className="text-crisis-red">{(evt.stale_oracle_price / 1e18).toFixed(4)} ETH</span>
+              </div>
+              <div className="flex justify-between text-text-secondary">
+                <span>Estimated Bad Debt (amplified)</span>
+                <span className="text-crisis-red">{evt.estimated_bad_debt?.toFixed(6) ?? "0"} ETH</span>
+              </div>
+              <p className="text-text-muted leading-relaxed mt-2">
+                When an L2 sequencer goes down, oracle prices go stale. Upon resumption, all queued
+                transactions execute against outdated prices, causing cascading liquidations far beyond
+                what would occur under normal operation.
+              </p>
+            </div>
+          ))}
+        </Section>
+      )}
+
+      {/* ── Governance Attack Vectors ── */}
+      {govAttacks.length > 0 && (
+        <Section title="Governance Attack Simulation" icon={Vote} defaultOpen={false}>
+          {govAttacks.map((atk, i) => (
+            <div key={i} className="glass rounded-lg p-4 text-xs font-[family-name:var(--font-mono)] space-y-3 mb-3">
+              <div className="flex items-center gap-2 mb-2">
+                <span className={cn(
+                  "px-2 py-0.5 rounded text-[10px] font-bold uppercase",
+                  atk.severity === "critical" ? "bg-crisis-red/20 text-crisis-red" : "bg-amber-warn/20 text-amber-warn"
+                )}>
+                  {atk.severity}
+                </span>
+                <span className="text-white font-bold">{atk.attack_type?.replace(/_/g, ' ')}</span>
+              </div>
+              <p className="text-text-secondary leading-relaxed">{atk.description}</p>
+              <div className="flex justify-between text-text-secondary">
+                <span>Malicious Action</span>
+                <span className="text-crisis-red">{atk.malicious_action}</span>
+              </div>
+              <div className="flex justify-between text-text-secondary">
+                <span>Outcome</span>
+                <span className={atk.proposal_outcome === "passed" ? "text-crisis-red font-bold" : "text-stability-green"}>
+                  {atk.proposal_outcome}
+                </span>
+              </div>
+              {atk.attack_cost_eth != null && (
+                <div className="flex justify-between text-text-secondary">
+                  <span>Attack Cost</span>
+                  <span className="text-amber-warn">{atk.attack_cost_eth.toFixed(4)} ETH</span>
+                </div>
+              )}
+              <p className="text-crisis-red font-bold mt-1">{atk.impact_assessment}</p>
+              {atk.mitigation_missing && (
+                <div className="mt-2">
+                  <span className="text-text-muted text-[10px] uppercase tracking-wider">Missing Mitigations:</span>
+                  <div className="flex flex-wrap gap-1.5 mt-1">
+                    {atk.mitigation_missing.map((m, j) => (
+                      <span key={j} className="px-2 py-0.5 rounded bg-amber-warn/10 text-amber-warn text-[10px]">{m}</span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          ))}
+        </Section>
+      )}
+
+      {/* ── ZK-SBT Status ── */}
+      {results.zk_sbt_enabled && (
+        <Section title="ZK-Soulbound Tokens (Privacy Layer)" icon={Lock} defaultOpen={false}>
+          <div className="glass rounded-lg p-4 text-xs font-[family-name:var(--font-mono)] space-y-2">
+            <div className="flex items-center gap-3 mb-3">
+              <div className="h-10 w-10 rounded-full bg-neon-purple/20 flex items-center justify-center">
+                <Lock className="h-5 w-5 text-neon-purple" />
+              </div>
+              <div>
+                <span className="text-white font-bold block">ZK-SBT Active</span>
+                <span className="text-text-muted text-[10px]">Non-transferable ERC-721 minted via Groth16 ZK proof</span>
+              </div>
+            </div>
+            <p className="text-text-secondary leading-relaxed">
+              Credit score tiers are verified on-chain using zero-knowledge proofs (Poseidon hash commitment).
+              No plaintext score data is ever stored — only the cryptographic commitment and verified tier threshold.
+            </p>
+            <div className="flex justify-between mt-2">
+              <span className="text-text-muted">Proofs Generated</span>
+              <span className="text-stability-green font-bold">{zkProofs.length}</span>
+            </div>
+          </div>
+        </Section>
+      )}
+
+      {/* ── Fraud Summary ── */}
+      {results.fraud_summary && (
+        <Section title="Fraud Detection Summary" icon={Shield} defaultOpen={false}>
+          <div className="glass rounded-lg p-4 text-xs font-[family-name:var(--font-mono)] space-y-2">
+            {results.fraud_summary.total_alerts != null && (
+              <div className="flex justify-between">
+                <span className="text-text-muted">Total Alerts</span>
+                <span className="text-crisis-red font-bold">{results.fraud_summary.total_alerts}</span>
+              </div>
+            )}
+            {results.fraud_summary.by_type && Object.entries(results.fraud_summary.by_type).map(([type, count]) => (
+              <div key={type} className="flex justify-between">
+                <span className="text-text-secondary">{type}</span>
+                <span className="text-text-primary">{count}</span>
+              </div>
+            ))}
+            {results.fraud_summary.by_severity && Object.entries(results.fraud_summary.by_severity).map(([sev, count]) => (
+              <div key={sev} className="flex justify-between">
+                <span className="text-text-secondary">{sev}</span>
+                <span className={cn(
+                  sev === "CRITICAL" || sev === "HIGH" ? "text-crisis-red" : sev === "MEDIUM" ? "text-amber-warn" : "text-text-muted"
+                )}>{count}</span>
+              </div>
+            ))}
+          </div>
+        </Section>
+      )}
+    </>
   );
 }
 
@@ -1021,11 +1503,14 @@ export default function DetailedAnalysis({ open, onClose, results, tab }) {
   };
 
   const isGame = tab === "strategic";
+  const isDefi = tab === "defi";
   const title = isGame
     ? "Strategic Simulation — Global Games A/B Test"
-    : tab === "climate"
-      ? "Green Swan — Climate Transition Risk Analysis"
-      : "Mechanical Simulation — Detailed Analysis";
+    : isDefi
+      ? "DeFi Simulation — Detailed Analysis"
+      : tab === "climate"
+        ? "Green Swan — Climate Transition Risk Analysis"
+        : "Mechanical Simulation — Detailed Analysis";
 
   return (
     <AnimatePresence>
@@ -1116,6 +1601,8 @@ export default function DetailedAnalysis({ open, onClose, results, tab }) {
                 <div className="text-center py-20 text-text-muted text-sm">
                   Run a simulation first to see detailed analysis.
                 </div>
+              ) : isDefi ? (
+                <DeFiDetail results={results} />
               ) : isGame ? (
                 <StrategicDetail results={results} />
               ) : (

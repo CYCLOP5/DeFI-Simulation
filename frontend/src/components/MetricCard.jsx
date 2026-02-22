@@ -17,7 +17,7 @@ export default function MetricCard({
   const isCurrency =
     typeof value === "number" || (!Number.isNaN(nValue) && value !== "");
 
-  const useUSD = isCurrency && label !== "Defaults" && label !== "Distressed" && !suffix && !prefix;
+  const useUSD = isCurrency && label !== "Defaults" && label !== "Distressed" && suffix === undefined && prefix === undefined;
 
   const displayVal = useUSD
       ? formatUSD(value)

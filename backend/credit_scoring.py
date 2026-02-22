@@ -220,13 +220,40 @@ class CreditScoringEngine:
         self._recompute_score(p)
         return p
 
-    def record_liquidation(self, address: str, timestamp: str = "") -> CreditProfile:
-        """Record a liquidation event (negative credit event)."""
+    def record_liquidation(
+        self, address: str, timestamp: str = "",
+        debt_repaid: float | None = None,
+        remaining_exposure: float | None = None,
+    ) -> CreditProfile:
+        """Record a liquidation event (negative credit event).
+
+        When *remaining_exposure* is given and > 0, a partial liquidation
+        is recorded — the profile keeps residual exposure instead of
+        being wiped to zero.
+
+        When *debt_repaid* is given (and *remaining_exposure* is not),
+        exposure is reduced by that amount (clamped at 0).
+
+        With neither parameter, exposure is zeroed (full-liquidation
+        fallback compatible with existing callers).
+        """
         p = self._get_or_create(address)
         p.liquidation_count += 1
-        p.current_exposure = 0
+
+        if remaining_exposure is not None:
+            p.current_exposure = max(0.0, remaining_exposure)
+        elif debt_repaid is not None:
+            p.current_exposure = max(0.0, p.current_exposure - debt_repaid)
+        else:
+            p.current_exposure = 0  # full liquidation (legacy default)
+
         p.interaction_count += 1
-        p.history.append({"type": "liquidation", "ts": timestamp})
+        p.history.append({
+            "type": "liquidation",
+            "ts": timestamp,
+            "partial": remaining_exposure is not None and remaining_exposure > 0,
+            "debt_repaid": debt_repaid,
+        })
         self._recompute_score(p)
         return p
 

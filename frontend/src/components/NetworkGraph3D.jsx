@@ -12,6 +12,13 @@ function riskColor(score) {
   return "#00e676";                      // green     - overcollateralized safety
 }
 
+/* -- Simulation-derived failure status colours (from bak) ------------ */
+const STATUS_COLORS = {
+  Liquidated: "#ff2a6d",    // crisis red
+  "At Risk":  "#ff8c00",   // orange warning
+  Safe:       "#00e676",    // green
+};
+
 /* -- Category colours (fallback when no risk score) ------------------ */
 const CATEGORY_COLORS = {
   "Trading & Exchanges": "#00e5ff",
@@ -41,6 +48,7 @@ const CENTER_STRENGTH = 0.04;
  */
 const NetworkGraph3D = forwardRef(function NetworkGraph3D({
   graphData,
+  statusMap = {},
   contagionSet: contagionSetProp,
   contagionActive: contagionActiveProp = false,
   contagionLinks: contagionLinksProp,
@@ -57,6 +65,10 @@ const NetworkGraph3D = forwardRef(function NetworkGraph3D({
   const contagionActiveRef = useRef(contagionActiveProp);
   const contagionSetRef = useRef(contagionSetProp);
   const contagionLinksRef = useRef(contagionLinksProp);
+
+  /* -- statusMap ref for imperative contagion visuals -- */
+  const statusMapRef = useRef(statusMap);
+  useEffect(() => { statusMapRef.current = statusMap; }, [statusMap]);
 
   /* ═══════════════════════════════════════════════════════════════════
      Imperative contagion visual update — mutates cached meshes directly.
@@ -78,10 +90,10 @@ const NetworkGraph3D = forwardRef(function NetworkGraph3D({
 
       if (active && revealed) {
         if (revealed.has(nodeId)) {
-          // Revealed during cascade — pulse it large + bright
-          const risk = node.gnn_risk_score ?? node.risk_score ?? 0;
-          const isHit = risk >= 0.4;
-          color = isHit ? "#ff2a6d" : node.color;
+          // Revealed during cascade — colour by simulation failure status
+          const st = statusMapRef.current[nodeId];
+          const isHit = st === "Liquidated" || st === "At Risk";
+          color = isHit ? (STATUS_COLORS[st] || "#ff2a6d") : node.color;
           scale = baseVal * (isHit ? 1.8 : 1.0) * 1.2;
           opacity = 1.0;
           emissive = isHit ? 0.7 : 0.35;
@@ -138,83 +150,110 @@ const NetworkGraph3D = forwardRef(function NetworkGraph3D({
 
     const allNodes = graphData.nodes || [];
     const allLinks = graphData.links || graphData.edges || [];
+    const hasStatus = Object.keys(statusMap).length > 0;
 
-    // ── risk-aware culling ──────────────────────────────────────────
-    // 1. Always keep super_core + core tier nodes (high/mid risk)
-    // 2. Keep periphery nodes IF connected to any kept node or risk > 0.15
-    // 3. Collapse remaining safe peripherals into a single summary node
-    const PERIPHERY_RISK_FLOOR = 0.15;
-
+    // ── risk-aware culling (with failure-state prioritization) ──────
     const riskOf = (n) => n.gnn_risk_score ?? n.risk_score ?? 0;
 
-    // Build adjacency lookup from links (needed before filtering)
-    const neighborIds = new Map();
-    for (const l of allLinks) {
-      const s = l.source?.id ?? l.source;
-      const t = l.target?.id ?? l.target;
-      if (!neighborIds.has(s)) neighborIds.set(s, new Set());
-      if (!neighborIds.has(t)) neighborIds.set(t, new Set());
-      neighborIds.get(s).add(t);
-      neighborIds.get(t).add(s);
-    }
+    let pickedNodes;
+    let kept;
 
-    // Phase 1: unconditionally keep important nodes
-    const important = new Set();
-    for (const n of allNodes) {
-      const tier = n.tier || "";
-      if (tier === "super_core" || tier === "core" || riskOf(n) >= PERIPHERY_RISK_FLOOR) {
-        important.add(n.id);
+    if (hasStatus) {
+      // Post-simulation: prioritize Liquidated > At Risk > Safe (like bak)
+      const liquidated = [], atRisk = [], safe = [];
+      for (const n of allNodes) {
+        const st = statusMap[n.id];
+        if (st === "Liquidated") liquidated.push(n);
+        else if (st === "At Risk") atRisk.push(n);
+        else safe.push(n);
       }
-    }
+      const byRisk = (a, b) => riskOf(b) - riskOf(a);
+      liquidated.sort(byRisk); atRisk.sort(byRisk); safe.sort(byRisk);
 
-    // Phase 2: keep periphery nodes connected to any important node
-    const kept = new Set(important);
-    for (const n of allNodes) {
-      if (kept.has(n.id)) continue;
-      const nbs = neighborIds.get(n.id);
-      if (nbs) {
-        for (const nb of nbs) {
-          if (important.has(nb)) { kept.add(n.id); break; }
+      const bucket = [];
+      bucket.push(...liquidated.slice(0, NODE_HARD_CAP));
+      const r1 = NODE_HARD_CAP - bucket.length;
+      if (r1 > 0) bucket.push(...atRisk.slice(0, r1));
+      const r2 = NODE_HARD_CAP - bucket.length;
+      if (r2 > 0) bucket.push(...safe.slice(0, r2));
+
+      kept = new Set(bucket.map((n) => n.id));
+      pickedNodes = bucket;
+    } else {
+      // Pre-simulation: use risk-aware culling as before
+      const PERIPHERY_RISK_FLOOR = 0.15;
+
+      // Build adjacency lookup from links
+      const neighborIds = new Map();
+      for (const l of allLinks) {
+        const s = l.source?.id ?? l.source;
+        const t = l.target?.id ?? l.target;
+        if (!neighborIds.has(s)) neighborIds.set(s, new Set());
+        if (!neighborIds.has(t)) neighborIds.set(t, new Set());
+        neighborIds.get(s).add(t);
+        neighborIds.get(t).add(s);
+      }
+
+      // Phase 1: unconditionally keep important nodes
+      const important = new Set();
+      for (const n of allNodes) {
+        const tier = n.tier || "";
+        if (tier === "super_core" || tier === "core" || riskOf(n) >= PERIPHERY_RISK_FLOOR) {
+          important.add(n.id);
         }
       }
-    }
 
-    // Phase 3: if still too many, hard-cap by risk score
-    let pickedNodes;
-    if (kept.size > NODE_HARD_CAP) {
-      const sorted = [...allNodes]
-        .filter((n) => kept.has(n.id))
-        .sort((a, b) => riskOf(b) - riskOf(a));
-      pickedNodes = sorted.slice(0, NODE_HARD_CAP);
-      kept.clear();
-      for (const n of pickedNodes) kept.add(n.id);
-    } else {
-      pickedNodes = allNodes.filter((n) => kept.has(n.id));
-    }
+      // Phase 2: keep periphery nodes connected to any important node
+      kept = new Set(important);
+      for (const n of allNodes) {
+        if (kept.has(n.id)) continue;
+        const nbs = neighborIds.get(n.id);
+        if (nbs) {
+          for (const nb of nbs) {
+            if (important.has(nb)) { kept.add(n.id); break; }
+          }
+        }
+      }
 
-    // Phase 4: collapse culled peripherals into a single summary node
-    const culledCount = allNodes.length - pickedNodes.length;
-    if (culledCount > 0) {
-      pickedNodes.push({
-        id: "__safe_cluster__",
-        name: `${culledCount} safe protocols (collapsed)`,
-        category: "Safe Cluster",
-        tier: "periphery",
-        gnn_risk_score: 0.02,
-        risk_score: 0.02,
-      });
-      kept.add("__safe_cluster__");
+      // Phase 3: hard-cap by risk score
+      if (kept.size > NODE_HARD_CAP) {
+        const sorted = [...allNodes]
+          .filter((n) => kept.has(n.id))
+          .sort((a, b) => riskOf(b) - riskOf(a));
+        pickedNodes = sorted.slice(0, NODE_HARD_CAP);
+        kept.clear();
+        for (const n of pickedNodes) kept.add(n.id);
+      } else {
+        pickedNodes = allNodes.filter((n) => kept.has(n.id));
+      }
+
+      // Phase 4: collapse culled peripherals into a summary node
+      const culledCount = allNodes.length - pickedNodes.length;
+      if (culledCount > 0) {
+        pickedNodes.push({
+          id: "__safe_cluster__",
+          name: `${culledCount} safe protocols (collapsed)`,
+          category: "Safe Cluster",
+          tier: "periphery",
+          gnn_risk_score: 0.02,
+          risk_score: 0.02,
+        });
+        kept.add("__safe_cluster__");
+      }
     }
 
     const filteredLinks = allLinks.filter(
       (l) => kept.has(l.source?.id ?? l.source) && kept.has(l.target?.id ?? l.target)
     );
 
-    // Enrich with colour + size based on GNN risk
+    // Enrich with colour + size
+    const culledCount = allNodes.length - pickedNodes.length;
     const nodes = pickedNodes.map((n) => {
       const risk = riskOf(n);
-      const color = riskColor(risk);
-      // Size: higher risk = bigger node for emphasis, base minimum 0.8
+      // Post-simulation: colour by failure status. Pre-sim: colour by GNN risk.
+      const color = hasStatus
+        ? (STATUS_COLORS[statusMap[n.id]] || STATUS_COLORS.Safe)
+        : riskColor(risk);
       const val = n.id === "__safe_cluster__"
         ? Math.max(1.5, Math.log2(culledCount + 1))
         : Math.max(0.8, risk * 3 + 0.6);
@@ -225,7 +264,7 @@ const NetworkGraph3D = forwardRef(function NetworkGraph3D({
 
     meshCacheRef.current.clear();
     return { nodes, links };
-  }, [graphData, maxNodes]);
+  }, [graphData, statusMap, maxNodes]);
 
   /* -- Expose camera helpers ----------------------------------------- */
   useImperativeHandle(ref, () => ({

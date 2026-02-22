@@ -33,22 +33,25 @@ contract VulnerableLendingPool {
     uint256 public liquidationBonus;       // bonus collateral % to liquidator (e.g. 5 = 5%)
     bool    public partialLiquidation;     // if true, liquidators seize proportionally
 
-    uint256 public constant INTEREST_RATE_APY = 10; // 10% APY
-
     // ── Credit scoring integration ───────────────────────────────────
     CreditScoring public creditScoring;    // optional — address(0) disables
     bool public useSimpleInterest;         // false = compound (default), true = legacy linear
+
+    // ── Time-based interest accrual ──────────────────────────────────
+    uint256 public constant SECONDS_PER_YEAR = 31_536_000;  // 365 days
 
     // ── Circuit breaker ──────────────────────────────────────────────
     bool    public circuitBreakerTriggered;
     uint256 public circuitBreakerStep;
     uint256 public circuitBreakerThresholdBps; // basis points, e.g. 3000 = 30%
     uint256 private _lastSnapshotValue;        // pool value at last checkpoint
+    uint256 private _blockStartLiquidity;      // liquidity at start of current block
+    uint256 private _lastRecordedBlock;        // block number of last snapshot
 
     struct Position {
         uint256 collateral;
         uint256 debt;
-        uint256 lastInterestBlock;         // block when interest was last accrued
+        uint256 lastInterestTimestamp;     // timestamp when interest was last accrued
     }
 
     mapping(address => Position) public positions;
@@ -128,6 +131,8 @@ contract VulnerableLendingPool {
         circuitBreakerTriggered = false;
         circuitBreakerStep = 0;
         _lastSnapshotValue = totalPoolLiquidity;
+        _blockStartLiquidity = totalPoolLiquidity;
+        _lastRecordedBlock = block.number;
         emit CircuitBreakerReset();
     }
 
@@ -162,16 +167,17 @@ contract VulnerableLendingPool {
     }
 
     /// @notice Accrue interest on a user's position.
-    ///         Default mode: per-block compounding via rpow (MakerDAO-style).
+    ///         Default mode: per-second compounding via rpow (MakerDAO-style).
     ///         Legacy mode:  simple linear interest (set useSimpleInterest = true).
+    ///         Uses block.timestamp for correct APY regardless of block speed.
     function _accrueInterest(address user) internal {
         Position storage pos = positions[user];
-        if (pos.debt == 0 || pos.lastInterestBlock == 0) {
-            pos.lastInterestBlock = block.number;
+        if (pos.debt == 0 || pos.lastInterestTimestamp == 0) {
+            pos.lastInterestTimestamp = block.timestamp;
             return;
         }
-        uint256 blocksPassed = block.number - pos.lastInterestBlock;
-        if (blocksPassed == 0) return;
+        uint256 elapsed = block.timestamp - pos.lastInterestTimestamp;
+        if (elapsed == 0) return;
 
         uint256 rate = currentInterestRate();
 
@@ -183,16 +189,16 @@ contract VulnerableLendingPool {
 
         uint256 newDebt;
         if (useSimpleInterest) {
-            // Legacy: linear interest = debt * rate * blocks / BLOCKS_PER_YEAR
-            uint256 interest = (pos.debt * rate * blocksPassed) / (2_628_000 * 1e18);
+            // Legacy: linear interest = debt * rate * elapsed / SECONDS_PER_YEAR
+            uint256 interest = (pos.debt * rate * elapsed) / (SECONDS_PER_YEAR * 1e18);
             newDebt = pos.debt + interest;
         } else {
-            // Compound: newDebt = debt * (1 + ratePerBlock)^blocksPassed
-            // ratePerBlock = rate / BLOCKS_PER_YEAR (scaled 1e18)
-            uint256 ratePerBlock = rate / 2_628_000;
-            // base = 1e18 + ratePerBlock (represents 1 + r per block)
-            uint256 base = 1e18 + ratePerBlock;
-            uint256 compoundFactor = _rpow(base, blocksPassed, 1e18);
+            // Compound: newDebt = debt * (1 + ratePerSecond)^elapsed
+            // ratePerSecond = rate / SECONDS_PER_YEAR (scaled 1e18)
+            uint256 ratePerSecond = rate / SECONDS_PER_YEAR;
+            // base = 1e18 + ratePerSecond (represents 1 + r per second)
+            uint256 base = 1e18 + ratePerSecond;
+            uint256 compoundFactor = _rpow(base, elapsed, 1e18);
             newDebt = (pos.debt * compoundFactor) / 1e18;
         }
 
@@ -202,7 +208,7 @@ contract VulnerableLendingPool {
             totalBorrowed += interest;
             emit InterestAccrued(user, interest);
         }
-        pos.lastInterestBlock = block.number;
+        pos.lastInterestTimestamp = block.timestamp;
     }
 
     /// @notice rpow: exponentiation by squaring, x^n (x and result scaled by `base`).
@@ -277,7 +283,7 @@ contract VulnerableLendingPool {
         }
 
         pos.debt += amount;
-        pos.lastInterestBlock = block.number;
+        pos.lastInterestTimestamp = block.timestamp;
         totalPoolLiquidity -= amount;
         totalBorrowed += amount;
 
@@ -359,11 +365,17 @@ contract VulnerableLendingPool {
     }
 
     /// @notice flash loan — borrow pool funds with same-tx repayment
-    ///         no fee, no access control — exploitable by design
+    ///         no fee, no access control — exploitable by design.
+    ///         circuit breaker tracks intra-block liquidity changes.
     function flashLoan(uint256 amount) external {
         require(amount <= address(this).balance, "insufficient balance");
 
         uint256 balBefore = address(this).balance;
+
+        // temporarily reduce pool liquidity to trigger circuit breaker check
+        totalPoolLiquidity -= amount;
+        _checkCircuitBreaker();
+        totalPoolLiquidity += amount; // restore before actual transfer
 
         (bool ok, ) = msg.sender.call{value: amount}("");
         require(ok, "flash transfer failed");
@@ -374,51 +386,69 @@ contract VulnerableLendingPool {
         emit FlashLoan(msg.sender, amount);
     }
 
-    /// @notice check health factor of a position (scaled by 1e18)
+    /// @notice check health factor of a position (scaled by 1e18).
+    ///         normalized against collateralFactor so HF < 1e18 always
+    ///         means the position is liquidatable (Aave convention).
     function healthFactor(address user) external view returns (uint256) {
         Position memory pos = positions[user];
         if (pos.debt == 0) return type(uint256).max;
         
         uint256 latestDebt = pos.debt;
-        if (pos.lastInterestBlock > 0) {
-            uint256 blocksPassed = block.number - pos.lastInterestBlock;
+        if (pos.lastInterestTimestamp > 0) {
+            uint256 elapsed = block.timestamp - pos.lastInterestTimestamp;
             uint256 rate = currentInterestRate();
             if (address(creditScoring) != address(0)) {
                 uint256 mult = creditScoring.interestMultiplier(user);
                 rate = (rate * mult) / 1e18;
             }
             if (useSimpleInterest) {
-                uint256 interest = (pos.debt * rate * blocksPassed) / (2_628_000 * 1e18);
+                uint256 interest = (pos.debt * rate * elapsed) / (SECONDS_PER_YEAR * 1e18);
                 latestDebt += interest;
             } else {
-                uint256 ratePerBlock = rate / 2_628_000;
-                uint256 base = 1e18 + ratePerBlock;
-                uint256 compoundFactor = _rpow(base, blocksPassed, 1e18);
+                uint256 ratePerSecond = rate / SECONDS_PER_YEAR;
+                uint256 base = 1e18 + ratePerSecond;
+                uint256 compoundFactor = _rpow(base, elapsed, 1e18);
                 latestDebt = (pos.debt * compoundFactor) / 1e18;
             }
         }
 
         uint256 collateralValue = (pos.collateral * oraclePrice) / 1e18;
-        return (collateralValue * 1e18) / latestDebt;
+        // Normalized: HF = (collateralValue * 100) / (debt * collateralFactor)
+        // so HF < 1e18 ↔ position is undercollateralized (liquidatable)
+        return (collateralValue * 100 * 1e18) / (latestDebt * collateralFactor);
     }
 
     // ── Circuit Breaker ──────────────────────────────────────────────
 
-    /// @notice Internal: check if pool liquidity dropped beyond threshold
+    /// @notice Internal: check if pool liquidity dropped beyond threshold.
+    ///         Uses per-block start-of-block snapshot to catch intra-block
+    ///         volatility (e.g. flash loans that borrow and repay atomically).
     function _checkCircuitBreaker() internal {
         if (circuitBreakerTriggered) return;
         if (_lastSnapshotValue == 0) {
             _lastSnapshotValue = totalPoolLiquidity;
+            _blockStartLiquidity = totalPoolLiquidity;
+            _lastRecordedBlock = block.number;
             return;
         }
+
+        // Reset the per-block snapshot at the start of each new block
+        if (block.number != _lastRecordedBlock) {
+            _blockStartLiquidity = _lastSnapshotValue;
+            _lastRecordedBlock = block.number;
+        }
+
         uint256 currentValue = totalPoolLiquidity;
-        if (currentValue < _lastSnapshotValue) {
-            uint256 drop = _lastSnapshotValue - currentValue;
-            uint256 dropBps = (drop * 10000) / _lastSnapshotValue;
+        // Compare against the block-start snapshot (not the ratcheting value)
+        // This catches flash loans that drain and repay within a single block
+        uint256 referenceValue = _blockStartLiquidity;
+        if (currentValue < referenceValue) {
+            uint256 drop = referenceValue - currentValue;
+            uint256 dropBps = (drop * 10000) / referenceValue;
             if (dropBps >= circuitBreakerThresholdBps) {
                 circuitBreakerTriggered = true;
                 circuitBreakerStep = block.number;
-                emit CircuitBreakerTriggered(block.number, _lastSnapshotValue, currentValue);
+                emit CircuitBreakerTriggered(block.number, referenceValue, currentValue);
             }
         }
         _lastSnapshotValue = currentValue;

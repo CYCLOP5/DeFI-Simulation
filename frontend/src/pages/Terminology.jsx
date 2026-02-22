@@ -228,7 +228,111 @@ const TERMS = [
     definition:
       "The ratio of a protocol's total value locked to its market capitalisation. A high ratio suggests the protocol secures significant capital relative to its token value.",
     context:
-      "Used as a feature in the GNN's 13-dimensional node feature vector.",
+      "Used as a feature in the GNN's 14-dimensional node feature vector.",
+  },
+  {
+    term: "JIT (Just-In-Time Liquidity)",
+    category: "DEX",
+    definition:
+      "A strategy where a liquidity provider adds concentrated liquidity to a narrow tick range immediately before a large swap, earns trading fees, and withdraws right after — capturing fees with minimal impermanent loss exposure.",
+    context:
+      "The JITLiquidityProvider agent injects JIT liquidity around large swaps during Layer 1 replay. jit_events and jit_fees_total appear in simulation results.",
+  },
+  {
+    term: "MEV-Share",
+    category: "Infrastructure",
+    definition:
+      "A protocol (pioneered by Flashbots) that redistributes a portion of Maximal Extractable Value back to the originating user by allowing searchers to bid for inclusion of backrun-only bundles instead of full sandwich attacks.",
+    context:
+      "The MEVActor agent optionally participates in MEV-Share rebate bidding. mev_share_rebates in simulation results tracks total ETH rebated to users.",
+  },
+  {
+    term: "Circuit Breaker",
+    category: "Lending",
+    definition:
+      "An on-chain safety mechanism that freezes lending pool operations when utilization exceeds a critical threshold (e.g. 95%), preventing further borrows and flash loans during periods of extreme stress.",
+    context:
+      "VulnerableLendingPool.sol tracks _blockStartLiquidity per block. circuit_breaker_triggered and circuit_breaker_step appear in simulation output.",
+  },
+  {
+    term: "Soulbound Token (SBT)",
+    category: "Infrastructure",
+    definition:
+      "A non-transferable NFT (ERC-721) that represents an identity-bound credential — once minted to an address it cannot be sold or moved, only revoked by the issuer.",
+    context:
+      "ZKSoulboundToken.sol mints SBTs only upon valid Groth16 ZK proof of credit tier, creating privacy-preserving on-chain credentials.",
+  },
+  {
+    term: "Governance Attack",
+    category: "Attack",
+    definition:
+      "An exploit where an attacker temporarily acquires majority voting power (often via flash loan) to pass a malicious governance proposal in a single transaction — e.g. zeroing collateral factors to force mass liquidations.",
+    context:
+      "The simulation models two vectors: flash-loan vote hijacking (51% borrow) and short-window surprise (10s voting period). governance_attack_results appears in output.",
+  },
+  {
+    term: "Sequencer Downtime",
+    category: "Infrastructure",
+    definition:
+      "A period when an L2 rollup's sequencer goes offline, halting transaction ordering. Queued transactions and stale oracle prices accumulate, causing cascade liquidations when the sequencer resumes.",
+    context:
+      "The simulation projects queued transactions, cascade liquidations, and amplified bad debt during modeled sequencer outages. sequencer_downtime_events appears in output.",
+  },
+  {
+    term: "Black-Scholes Model",
+    category: "DeFi",
+    definition:
+      "A mathematical model for pricing European-style options: C = S·Φ(d₁) − K·e^(−rT)·Φ(d₂), where S is spot price, K is strike, r is risk-free rate, T is time to expiry, and Φ is the standard normal CDF.",
+    context:
+      "OptionsVault.sol implements on-chain Black-Scholes pricing with Abramowitz & Stegun CDF approximation for European call and put options.",
+  },
+  {
+    term: "Funding Rate",
+    category: "DeFi",
+    definition:
+      "A periodic payment between long and short holders of a perpetual futures contract, designed to anchor the perpetual price to the spot (index) price. Positive rates mean longs pay shorts; negative rates mean shorts pay longs.",
+    context:
+      "PerpetualFutures.sol computes hourly funding: r = clamp((markPrice − indexPrice) / indexPrice, −0.1%, +0.1%).",
+  },
+  {
+    term: "Perpetual Futures",
+    category: "DeFi",
+    definition:
+      "A derivative contract with no expiry date that tracks an underlying asset's price. Traders use leverage (e.g. up to 20×) and positions are kept in check via periodic funding rate payments.",
+    context:
+      "PerpetualFutures.sol simulates on-chain perpetual futures with leverage up to 20×, liquidation at 5% maintenance margin, and hourly funding rate settlement.",
+  },
+  {
+    term: "Bad Debt",
+    category: "Lending",
+    definition:
+      "Uncollateralised residual debt left after a liquidation fails to fully recover the borrowed amount — typically because collateral value dropped too fast or the liquidation bonus was insufficient.",
+    context:
+      "The simulation tracks bad_debt_total and bad_debt_events. Bad debt represents socialized losses absorbed by the lending pool's depositors.",
+  },
+  {
+    term: "Health Factor",
+    category: "Lending",
+    definition:
+      "A ratio measuring how close a borrowing position is to liquidation. HF = (collateral × 100) / (debt × collateralFactor). HF < 1.0 means the position is underwater and eligible for liquidation.",
+    context:
+      "Normalized health factor is computed per breach in Layer 2 crash tests and drives liquidation decisions.",
+  },
+  {
+    term: "Contagion Cascade",
+    category: "Risk",
+    definition:
+      "A chain reaction where financial distress at one protocol amplifies slippage and triggers liquidations at interconnected protocols through shared collateral, oracle dependencies, or lending relationships.",
+    context:
+      "When network_map.json is present, the wind tunnel amplifies slippage by the maximum inter-protocol contagion weight. contagion_cascades counts these events.",
+  },
+  {
+    term: "Focal Loss",
+    category: "ML",
+    definition:
+      "A loss function FL(pₜ) = −αₜ·(1−pₜ)^γ·log(pₜ) designed for extreme class imbalance. The (1−pₜ)^γ modulating factor down-weights easy examples, focusing training on hard-to-classify samples.",
+    context:
+      "The ContagionGAT model uses focal loss with α=0.75 and γ=2.0 to handle the severe imbalance between crash and non-crash protocol labels.",
   },
 ];
 

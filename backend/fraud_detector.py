@@ -67,10 +67,15 @@ class FraudAlert:
 # ── Statistical helpers ──────────────────────────────────────────────
 
 def _zscore(value: float, mean: float, std: float) -> float:
-    """Compute z-score; returns 0 if std ≈ 0."""
-    if std < 1e-12:
-        return 0.0
-    return abs(value - mean) / std
+    """Compute z-score with minimum variance floor.
+
+    Uses a floor of 1e-6 instead of returning 0 when std ≈ 0.
+    This ensures a perfectly stable oracle (std=0) that suddenly
+    receives a deviant price will produce a massive z-score,
+    correctly flagging the anomaly rather than silently missing it.
+    """
+    safe_std = max(std, 1e-6)  # prevent div-by-zero but capture anomalies
+    return abs(value - mean) / safe_std
 
 
 def _ewma(values: list[float], alpha: float = 0.3) -> float:
@@ -101,11 +106,15 @@ class WashTradingDetector:
     (buys ≈ sells) with high volume is flagged as potential wash trading.
     """
 
-    def __init__(self, window: int = 50, imbalance_threshold: float = 0.15):
+    def __init__(self, window: int = 50, imbalance_threshold: float = 0.15,
+                 entropy_threshold: float = 1.0):
         self.window = window
         self.imbalance_threshold = imbalance_threshold
+        self.entropy_threshold = entropy_threshold
         # actor -> deque of (amount_in, zero_for_one)
         self._history: dict[str, deque] = defaultdict(lambda: deque(maxlen=window))
+        # track unique actor counts per window for entropy analysis
+        self._actor_counts: dict[str, int] = defaultdict(int)
 
     def ingest(self, event: dict[str, Any]) -> FraudAlert | None:
         actor = event.get("source", "unknown")
@@ -113,6 +122,7 @@ class WashTradingDetector:
         direction = 1.0 if event.get("zero_for_one", True) else -1.0
 
         self._history[actor].append((amount, direction))
+        self._actor_counts[actor] = self._actor_counts.get(actor, 0) + 1
 
         q = self._history[actor]
         if len(q) < self.window * 0.5:
@@ -126,9 +136,17 @@ class WashTradingDetector:
 
         imbalance = abs(net_direction) / total_volume
 
+        # Use Shannon entropy of actor distribution: low entropy (few actors
+        # dominating volume) is a strong wash-trading signal
+        actor_counts_list = [c for c in self._actor_counts.values() if c > 0]
+        actor_entropy = _entropy(actor_counts_list)
+
         if imbalance < self.imbalance_threshold and total_volume > 1e6:
+            # Boost confidence when entropy is low (concentrated among few actors)
+            entropy_boost = max(0.0, (self.entropy_threshold - actor_entropy) /
+                                self.entropy_threshold) * 0.3
             confidence = min(1.0, (self.imbalance_threshold - imbalance) /
-                             self.imbalance_threshold)
+                             self.imbalance_threshold + entropy_boost)
             return FraudAlert(
                 alert_type="wash_trading",
                 severity=Severity.HIGH if confidence > 0.7 else Severity.MEDIUM,
@@ -136,13 +154,15 @@ class WashTradingDetector:
                 description=(
                     f"Potential wash trading detected for actor '{actor}': "
                     f"near-zero directional imbalance ({imbalance:.4f}) "
-                    f"over ${total_volume:,.0f} volume"
+                    f"over ${total_volume:,.0f} volume "
+                    f"(actor entropy={actor_entropy:.2f})"
                 ),
                 evidence={
                     "actor": actor,
                     "total_volume": total_volume,
                     "imbalance_ratio": imbalance,
                     "trade_count": len(q),
+                    "actor_entropy": round(actor_entropy, 4),
                 },
                 timestamp=event.get("timestamp", ""),
                 actor=actor,
@@ -157,9 +177,15 @@ class OracleManipulationDetector:
 
     Tracks oracle price history and flags updates that deviate
     significantly from the rolling mean (z-score based).
+
+    Calibrated to real-world oracle thresholds:
+    - Chainlink deviation triggers at 0.5–1%
+    - z_threshold=2.0 catches 2σ deviations (vs default 3.0)
+    - Secondary pct_change check catches >2% EWMA deviation as CRITICAL
+      even when z-score is moderate (e.g. gradual ramp attacks).
     """
 
-    def __init__(self, window: int = 30, z_threshold: float = 3.0):
+    def __init__(self, window: int = 30, z_threshold: float = 2.0):
         self.window = window
         self.z_threshold = z_threshold
         self._prices: deque[float] = deque(maxlen=window)
@@ -167,23 +193,39 @@ class OracleManipulationDetector:
     def ingest(self, oracle_price: float, timestamp: str = "") -> FraudAlert | None:
         self._prices.append(oracle_price)
 
-        if len(self._prices) < 5:
+        if len(self._prices) < 3:
             return None
 
         prices = list(self._prices)
-        mean_p = np.mean(prices[:-1])
+        # Use EWMA for a recency-weighted mean — better at detecting
+        # gradual manipulation ramps than a simple arithmetic mean
+        mean_p = _ewma(prices[:-1], alpha=0.3)
         std_p = np.std(prices[:-1])
         z = _zscore(oracle_price, mean_p, std_p)
+        pct_change = ((oracle_price - mean_p) / mean_p) * 100 if mean_p > 0 else 0
+        abs_pct = abs(pct_change)
 
-        if z > self.z_threshold:
-            pct_change = ((oracle_price - mean_p) / mean_p) * 100 if mean_p > 0 else 0
-            severity = Severity.CRITICAL if z > 6.0 else (
-                Severity.HIGH if z > 4.5 else Severity.MEDIUM
-            )
+        # Two detection paths:
+        # 1. Statistical: z-score exceeds threshold (catches sudden jumps)
+        # 2. Percentage: >2% EWMA deviation (catches gradual ramps where
+        #    std is elevated but absolute deviation is clearly anomalous)
+        if z > self.z_threshold or abs_pct > 2.0:
+            # severity calibration:
+            #   CRITICAL: z > 4.0 OR pct > 5% (serious manipulation)
+            #   HIGH:     z > 2.5 OR pct > 2% (significant deviation)
+            #   MEDIUM:   anything above threshold
+            if z > 4.0 or abs_pct > 5.0:
+                severity = Severity.CRITICAL
+            elif z > 2.5 or abs_pct > 2.0:
+                severity = Severity.HIGH
+            else:
+                severity = Severity.MEDIUM
+
+            confidence = min(1.0, max(z / 8.0, abs_pct / 10.0))
             return FraudAlert(
                 alert_type="oracle_manipulation",
                 severity=severity,
-                confidence=min(1.0, z / 10.0),
+                confidence=confidence,
                 description=(
                     f"Oracle price anomaly: {pct_change:+.2f}% change "
                     f"(z-score={z:.2f}), possible manipulation"

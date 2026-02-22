@@ -12,6 +12,7 @@ import {
   GraduationCap,
 } from "lucide-react";
 import { cn } from "../lib/utils";
+import ThemeToggle from "./ThemeToggle";
 
 
 const links = [
@@ -97,13 +98,16 @@ export default function Navbar() {
         </div>
 
 
-        {/* Mobile toggle */}
-        <button
-          className="md:hidden p-2 text-text-secondary"
-          onClick={() => setMobileOpen((o) => !o)}
-        >
-          {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-        </button>
+        {/* Theme toggle + Mobile toggle */}
+        <div className="flex items-center gap-2">
+          <ThemeToggle />
+          <button
+            className="md:hidden p-2 text-text-secondary"
+            onClick={() => setMobileOpen((o) => !o)}
+          >
+            {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+          </button>
+        </div>
       </nav>
 
       {/* Mobile menu */}
