@@ -11,6 +11,15 @@ import {
   Activity,
   Zap,
   Bot,
+  Shield,
+  ShieldCheck,
+  AlertTriangle,
+  Lock,
+  FileText,
+  MessageSquare,
+  Users,
+  Blocks,
+  Globe,
 } from "lucide-react";
 import ForceGraph3D from "react-force-graph-3d";
 import GlassPanel from "../components/GlassPanel";
@@ -264,7 +273,7 @@ export default function Implementation() {
               data, where edges represent composability relationships between protocols
               (e.g., a lending protocol using a DEX for liquidations). Each node is
               enriched with a <strong className="text-stability-green">GNN risk score</strong>{" "}
-              computed by the PNA model from Layer 2 of the methodology.
+              computed by the ContagionGAT model from Layer 2 of the methodology.
             </p>
             <p className="text-text-secondary text-sm leading-relaxed">
               Node categories include Trading &amp; Exchanges, Lending, Bridges,
@@ -516,6 +525,249 @@ for round_num in range(llm_rounds):
         </div>
       </section>
 
+      {/* Layer 4: Crash Test (On-Chain) */}
+      <section className="mb-24">
+        <SectionHeader
+          icon={Shield}
+          title="Layer 4: Crash Test (On-Chain)"
+          subtitle="Ephemeral Anvil fork testing with real smart contract interactions — oracle manipulation, liquidation triggers, and circuit breaker verification."
+        />
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+          <GlassPanel className="space-y-4">
+            <h3 className="text-lg font-bold text-white">Anvil Fork Pipeline</h3>
+            <p className="text-text-secondary text-sm leading-relaxed">
+              When Layer 3 detects a slippage breach ≥ 15%, the breach event is forwarded to
+              Layer 4 which spins up an ephemeral <TechBadge>Anvil</TechBadge> fork and executes
+              real smart contract transactions to measure on-chain impact:
+            </p>
+            <div className="space-y-2 text-sm text-text-secondary font-mono">
+              {[
+                "1. Deploy VulnerableLendingPool + FlashLoanExploit",
+                "2. Deposit collateral at pre-breach prices",
+                "3. Set stale oracle price (simulating oracle lag)",
+                "4. Execute flash loan exploit transaction",
+                "5. Trigger liquidation cascade on underwater positions",
+                "6. Measure normalised health factor",
+                "7. Advance timestamp — accumulate compound interest",
+                "8. Test circuit breaker halt + recovery",
+              ].map((step) => (
+                <div key={step} className="p-2 bg-white/5 rounded border border-white/5">
+                  {step}
+                </div>
+              ))}
+            </div>
+          </GlassPanel>
+
+          <GlassPanel className="space-y-4">
+            <h3 className="text-lg font-bold text-white">On-Chain Metrics</h3>
+            <p className="text-text-secondary text-sm leading-relaxed mb-4">
+              Each crash test produces granular on-chain metrics:
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              {[
+                { metric: "Health Factor", desc: "Normalised HF post-exploit", color: "text-crisis-red" },
+                { metric: "Interest Rate", desc: "Compound interest at util. rate", color: "text-data-blue" },
+                { metric: "Circuit Breaker", desc: "Halt triggered? Recovery time", color: "text-stability-green" },
+                { metric: "Liquidation P&L", desc: "Collateral seized vs debt repaid", color: "text-neon-purple" },
+                { metric: "Gas Cost", desc: "Transaction gas for exploit", color: "text-amber-400" },
+                { metric: "Bad Debt", desc: "Residual uncollateralized debt", color: "text-crisis-red" },
+              ].map(({ metric, desc, color }) => (
+                <div key={metric} className="p-3 bg-white/5 rounded-lg border border-white/10">
+                  <span className={`text-xs font-mono font-bold ${color}`}>{metric}</span>
+                  <p className="text-[11px] text-text-muted mt-1">{desc}</p>
+                </div>
+              ))}
+            </div>
+            <div className="py-3 overflow-x-auto">
+              <Tex display>
+                {"\\text{HF}_{\\text{norm}} = \\frac{\\text{Collateral} \\times P'}{\\text{Debt}} \\times (1 + r_t)^{-\\Delta t}"}
+              </Tex>
+            </div>
+          </GlassPanel>
+        </div>
+      </section>
+
+      {/* Smart Contract Suite */}
+      <section className="mb-24">
+        <SectionHeader
+          icon={Blocks}
+          title="Smart Contract Suite (11 Contracts)"
+          subtitle="Solidity contracts deployed via Foundry for on-chain simulation, derivatives, governance, identity, and ZK verification."
+        />
+
+        <GlassPanel>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {[
+              { name: "VulnerableLendingPool", desc: "Timestamp interest, circuit breaker, flash loan target", color: "text-crisis-red" },
+              { name: "FlashLoanExploit", desc: "Uncollateralized borrow + oracle lag exploit", color: "text-crisis-red" },
+              { name: "CreditScoring", desc: "On-chain dynamic credit tier registry (AAA–C)", color: "text-stability-green" },
+              { name: "PerpetualFutures", desc: "20x leverage, hourly funding rates, liquidation engine", color: "text-data-blue" },
+              { name: "OptionsVault", desc: "European options with on-chain Black-Scholes Greeks", color: "text-data-blue" },
+              { name: "IdentityRegistry", desc: "8 RBAC roles: admin, auditor, operator, verifier...", color: "text-neon-purple" },
+              { name: "GovernanceDAO", desc: "Proposal/vote/execute with quorum, timelock, delegation", color: "text-neon-purple" },
+              { name: "GovernanceToken", desc: "ERC-20 governance token with vote delegation", color: "text-neon-purple" },
+              { name: "PrivateOrderRouter", desc: "Commit-reveal + Poseidon hash based dark pool", color: "text-amber-400" },
+              { name: "ZKSoulboundToken", desc: "Non-transferable credential verified by Groth16", color: "text-amber-400" },
+              { name: "Groth16Verifier", desc: "On-chain ZK proof verification (~200K gas)", color: "text-amber-400" },
+            ].map(({ name, desc, color }) => (
+              <div key={name} className="p-3 bg-white/5 rounded-lg border border-white/10">
+                <span className={`text-xs font-mono font-bold ${color}`}>{name}</span>
+                <p className="text-[11px] text-text-muted mt-1">{desc}</p>
+              </div>
+            ))}
+          </div>
+        </GlassPanel>
+      </section>
+
+      {/* Credit, Fraud, ZK, Agents Row */}
+      <section className="mb-24">
+        <SectionHeader
+          icon={ShieldCheck}
+          title="Scoring, Detection & Privacy"
+          subtitle="Credit scoring, fraud detection, zero-knowledge proofs, and multi-agent simulation."
+        />
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+          <GlassPanel className="space-y-4">
+            <h3 className="text-lg font-bold text-white flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 text-stability-green" />
+              Dynamic Credit Scoring
+            </h3>
+            <p className="text-text-secondary text-sm leading-relaxed">
+              Off-chain 4-component weighted model (repayment 35%, collateral 25%,
+              exposure 20%, interaction 20%) producing 7 tiers from AAA to C. Published
+              on-chain via CreditScoring.sol with dynamic borrow/interest/collateral
+              multipliers. Integrated with Aave event ingestion for real credit histories.
+            </p>
+          </GlassPanel>
+
+          <GlassPanel className="space-y-4">
+            <h3 className="text-lg font-bold text-white flex items-center gap-2">
+              <AlertTriangle className="w-5 h-5 text-crisis-red" />
+              5-Pattern Fraud Detection
+            </h3>
+            <p className="text-text-secondary text-sm leading-relaxed">
+              Wash trading (Shannon entropy), oracle manipulation (z-score + EWMA),
+              flash loan attacks (temporal clustering), liquidity poisoning (JIT timing),
+              and coordinated pump-dump (IsolationForest ML). Alerts are severity-classified
+              and feed back into credit scoring as negative signals.
+            </p>
+          </GlassPanel>
+
+          <GlassPanel className="space-y-4">
+            <h3 className="text-lg font-bold text-white flex items-center gap-2">
+              <Lock className="w-5 h-5 text-neon-purple" />
+              Zero-Knowledge Proof System
+            </h3>
+            <p className="text-text-secondary text-sm leading-relaxed">
+              Groth16 proofs via Circom 2.1.0 circuits + snarkjs. Private order
+              commitments (Poseidon hash → commit-reveal dark pool) and credit tier
+              privacy (prove tier ≥ threshold without revealing score). On-chain
+              verification via Groth16Verifier.sol, credential issuance via
+              ZKSoulboundToken.sol (non-transferable).
+            </p>
+          </GlassPanel>
+
+          <GlassPanel className="space-y-4">
+            <h3 className="text-lg font-bold text-white flex items-center gap-2">
+              <Users className="w-5 h-5 text-data-blue" />
+              6 Agent Archetypes
+            </h3>
+            <p className="text-text-secondary text-sm leading-relaxed mb-3">
+              The simulation populates the market with diverse agent archetypes:
+            </p>
+            <div className="grid grid-cols-2 gap-2 text-[11px] font-mono text-text-muted">
+              {[
+                { name: "RetailAgent", desc: "Random rebalances every 5th event" },
+                { name: "PredatoryLiquidator", desc: "Pounces when slippage > threshold" },
+                { name: "ArbitrageBot", desc: "Arbs when price diverges from history" },
+                { name: "MEVActor", desc: "Front-run + back-run sandwiches" },
+                { name: "JITLiquidityProvider", desc: "Concentrated JIT LP around large swaps" },
+                { name: "LLMInstitutionalAgent", desc: "LLM-powered multi-round strategy" },
+              ].map(({ name, desc }) => (
+                <div key={name} className="p-2 bg-white/5 rounded border border-white/5">
+                  <span className="text-data-blue">{name}</span>
+                  <p className="mt-0.5">{desc}</p>
+                </div>
+              ))}
+            </div>
+          </GlassPanel>
+        </div>
+      </section>
+
+      {/* Cross-Protocol Contagion */}
+      <section className="mb-24">
+        <SectionHeader
+          icon={Globe}
+          title="Cross-Protocol Contagion & Reports"
+          subtitle="Contagion cascading, AI reports, and the full API surface."
+        />
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+          <GlassPanel className="space-y-4">
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <Network className="w-4 h-4 text-crisis-red" />
+              Contagion Cascading
+            </h3>
+            <p className="text-text-secondary text-sm leading-relaxed">
+              When a breach occurs, slippage is amplified across contagion edges
+              from network_map.json:
+            </p>
+            <div className="py-2 overflow-x-auto">
+              <Tex display>
+                {"S_{\\text{eff}} = S_{\\text{base}} \\times (1 + w_{\\max})"}
+              </Tex>
+            </div>
+            <p className="text-text-muted text-xs">
+              Additional features: L2 sequencer downtime, governance attack modelling,
+              bad debt / socialized loss tracking, JIT liquidity + MEV-Share rebates.
+            </p>
+          </GlassPanel>
+
+          <GlassPanel className="space-y-4">
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <FileText className="w-4 h-4 text-stability-green" />
+              AI Audit Reports
+            </h3>
+            <p className="text-text-secondary text-sm leading-relaxed">
+              1,650-line themed PDF report generator with 11 sections, LLM-powered
+              AI Insight commentary, and companion Markdown. Covers executive summary,
+              flash loan analysis, GNN results, credit scores, fraud alerts, ZK proofs,
+              agent logs, and recommendations.
+            </p>
+          </GlassPanel>
+
+          <GlassPanel className="space-y-4">
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <MessageSquare className="w-4 h-4 text-data-blue" />
+              AI Chat + API
+            </h3>
+            <p className="text-text-secondary text-sm leading-relaxed mb-3">
+              LLM-powered chat assistant contextualises simulation results. Full API surface:
+            </p>
+            <div className="space-y-1 text-[10px] font-mono text-text-muted">
+              {[
+                "POST /simulate",
+                "POST /chat",
+                "GET  /topology",
+                "GET  /topology/{id}/explain",
+                "GET  /fraud/summary",
+                "GET  /credit/summary",
+                "GET  /credit/{addr}",
+                "GET  /credit/{addr}/zk-proof",
+                "GET  /report/pdf",
+                "GET  /health",
+              ].map((route) => (
+                <div key={route} className="p-1.5 bg-white/5 rounded border border-white/5">
+                  {route}
+                </div>
+              ))}
+            </div>
+          </GlassPanel>
+        </div>
+      </section>
+
       {/* Footer / Stats */}
       <div className="border-t border-white/10 pt-16 mt-16 text-center">
         <div className="inline-flex items-center gap-2 text-text-muted mb-4">
@@ -526,7 +778,7 @@ for round_num in range(llm_rounds):
         </div>
         <p className="text-text-secondary max-w-2xl mx-auto">
           Rust-eze DeFi Risk &amp; Liquidity Simulation Lab <br />
-          Stack: React (Vite) &bull; Python (FastAPI) &bull; Rust (PyO3) &bull; PyTorch (GNN)
+          Stack: React (Vite) &bull; Python (FastAPI) &bull; Rust (PyO3 + Polars) &bull; PyTorch (GAT) &bull; Solidity (Foundry/Anvil) &bull; Circom/snarkjs (ZK) &bull; MLflow &bull; fpdf2 &bull; litellm/Groq &bull; Polars &bull; KaTeX
         </p>
       </div>
     </div>

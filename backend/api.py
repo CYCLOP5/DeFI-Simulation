@@ -112,10 +112,10 @@ class SimulationRequest(BaseModel):
         description="initial amm pool liquidity",
     )
     max_rows: int | None = Field(
-        default=None,
+        default=500_000,
         ge=1_000,
         le=5_000_000,
-        description="max swap events to process (null = entire dataset)",
+        description="max swap events to process (default: 500K for safety)",
     )
 
 

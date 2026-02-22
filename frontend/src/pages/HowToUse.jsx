@@ -8,6 +8,11 @@ import {
   Activity,
   Search,
   ArrowRight,
+  Database,
+  FileText,
+  MessageSquare,
+  ShieldCheck,
+  Lock,
 } from "lucide-react";
 
 const STEPS = [
@@ -83,20 +88,51 @@ const STEPS = [
     watch:
       "Look at the slippage curve chart. The knee of the curve reveals the pool's effective capacity — beyond that point, each additional dollar of trade volume produces disproportionately more slippage.",
   },
+  {
+    icon: Database,
+    color: "data-blue",
+    title: "Data & Memory Controls",
+    tag: "PERFORMANCE",
+    body: `Control how much historical data is replayed through the simulation. Larger datasets produce more accurate results but require more memory and time. The engine uses Polars lazy streaming and configurable row caps to keep memory bounded.`,
+    params: [
+      {
+        name: "max_rows",
+        desc: "Maximum swap events to process (1,000–5,000,000). Default: 500K. Higher values give richer statistical coverage but use more RAM.",
+      },
+      {
+        name: "crash_workers",
+        desc: "Number of parallel Anvil forks for Layer 2 crash testing (1–16). More workers = faster but heavier on system resources.",
+      },
+      {
+        name: "enable_llm_agents",
+        desc: "Toggle LLM-powered institutional agent personas that generate autonomous multi-round strategies alongside the standard agent archetypes.",
+      },
+    ],
+    watch:
+      "Start with 10K rows for quick iteration, then scale to 500K–2M for production-grade results. Monitor system memory if going above 2M rows. The Benchmarking page defaults to 50K for fast comparisons.",
+  },
 ];
 
 const PRESET_SCENARIOS = [
   {
-    name: "Flash Loan Default",
-    desc: "$10 M flash loan, 200 ms lag, no LLM — baseline stress test.",
+    name: "Flash Loan Drain Attack",
+    desc: "$50M flash loan, 2s oracle lag — maximum extraction stress test on a standard pool.",
   },
   {
-    name: "Agentic Whale Attack",
-    desc: "$50 M flash loan, 800 ms lag, LLM enabled (10 rounds) — worst-case adversarial.",
+    name: "Oracle Manipulation",
+    desc: "$5M loan with extreme 4.5s oracle lag — tests precision exploitation over brute force.",
   },
   {
-    name: "Low-Liquidity Pool",
-    desc: "$5 M pool, $2 M flash loan — tests thin-market fragility.",
+    name: "High Liquidity Pool (Resilient)",
+    desc: "$10M loan against deep $10T liquidity — demonstrates how concentrated depth neutralises attacks.",
+  },
+  {
+    name: "Agentic AI Whale Attack",
+    desc: "$25M flash loan with LLM agent (10 rounds) — worst-case autonomous AI-driven exploit discovery.",
+  },
+  {
+    name: "Micro Exploit (Sandwich)",
+    desc: "$500K loan, 100ms oracle lag — fast MEV-style sandwich attack targeting individual swaps.",
   },
 ];
 
@@ -132,8 +168,9 @@ export default function HowToUse() {
             How to Use the Simulator
           </h1>
           <p className="text-text-secondary text-lg max-w-2xl mx-auto">
-            Tune four axes of DeFi risk — flash loan volume, oracle latency,
-            agentic AI exploitation, and AMM slippage — then read the results.
+            Tune DeFi risk axes — flash loan volume, oracle latency,
+            agentic AI exploitation, AMM slippage, and data controls — then
+            explore credit scores, fraud alerts, ZK proofs, AI reports, and more.
           </p>
         </motion.div>
 
@@ -224,6 +261,113 @@ export default function HowToUse() {
                   </div>
                 </div>
               ))}
+            </div>
+          </GlassPanel>
+        </motion.section>
+
+        {/* Simulation Output Guide */}
+        <motion.section
+          initial={{ opacity: 0, y: 20 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true }}
+          transition={{ delay: 0.2 }}
+        >
+          <GlassPanel className="p-8 border-l-4 border-l-stability-green">
+            <h2 className="text-2xl font-bold text-white mb-4">
+              Understanding Simulation Output
+            </h2>
+            <p className="text-text-secondary text-sm mb-6">
+              Each simulation returns a rich metrics payload. Here are the key output fields to look for:
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {[
+                { key: "max_slippage / mean_slippage", desc: "Peak and average price impact across all replayed swaps" },
+                { key: "total_breaches", desc: "Number of swap events exceeding the 15% slippage threshold" },
+                { key: "total_liquidated", desc: "Total collateral value seized in on-chain crash tests" },
+                { key: "credit_scores", desc: "Per-address credit profiles with tiers (AAA–C) and multipliers" },
+                { key: "fraud_summary", desc: "Alert counts by type (wash trading, oracle manipulation, etc.) and severity" },
+                { key: "zk_credit_proofs", desc: "Groth16 zero-knowledge proofs attesting to credit tier eligibility" },
+                { key: "interest_snapshots", desc: "Utilization rates and compound interest at each breach point" },
+                { key: "governance_attack_results", desc: "Flash-loan vote hijacking and surprise attack outcomes" },
+                { key: "sequencer_downtime_events", desc: "L2 sequencer outage impact: queued TXs and stale oracle cascades" },
+                { key: "bad_debt_total", desc: "Residual uncollateralized debt from failed liquidations" },
+                { key: "contagion_cascades", desc: "Number of cross-protocol slippage amplification events" },
+                { key: "jit_events / mev_share_rebates", desc: "JIT liquidity provision events and MEV-Share rebate totals" },
+                { key: "aave_events_ingested", desc: "Total Aave V3 events ingested (supplies, borrows, repays, etc.)" },
+                { key: "ml_anomaly_summary", desc: "IsolationForest unsupervised anomaly scores and outlier counts" },
+                { key: "ai_models_used", desc: "List of LLM models invoked during the simulation run" },
+              ].map(({ key, desc }) => (
+                <div key={key} className="p-3 rounded-lg bg-white/5 border border-white/10">
+                  <span className="text-xs font-mono font-bold text-stability-green">{key}</span>
+                  <p className="text-[11px] text-text-muted mt-1">{desc}</p>
+                </div>
+              ))}
+            </div>
+          </GlassPanel>
+        </motion.section>
+
+        {/* Additional Features */}
+        <motion.section
+          initial={{ opacity: 0, y: 20 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true }}
+          transition={{ delay: 0.2 }}
+        >
+          <GlassPanel className="p-8 border-l-4 border-l-neon-purple">
+            <h2 className="text-2xl font-bold text-white mb-4">
+              Additional Features
+            </h2>
+            <p className="text-text-secondary text-sm mb-6">
+              Beyond the simulation dashboard, the platform offers these standalone capabilities:
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="p-4 rounded-lg bg-white/5 border border-white/10">
+                <div className="flex items-center gap-2 mb-2">
+                  <FileText className="w-4 h-4 text-stability-green" />
+                  <span className="text-sm font-bold text-white">PDF Audit Report</span>
+                </div>
+                <p className="text-xs text-text-secondary">
+                  Download a full institutional-grade PDF audit report via{" "}
+                  <strong className="text-white font-mono">GET /report/pdf</strong>.
+                  Includes 11 sections with executive summary, GNN analysis, credit scores,
+                  fraud alerts, and LLM-powered AI Insight commentary.
+                </p>
+              </div>
+              <div className="p-4 rounded-lg bg-white/5 border border-white/10">
+                <div className="flex items-center gap-2 mb-2">
+                  <MessageSquare className="w-4 h-4 text-data-blue" />
+                  <span className="text-sm font-bold text-white">AI Chat Assistant</span>
+                </div>
+                <p className="text-xs text-text-secondary">
+                  Query simulation results conversationally via{" "}
+                  <strong className="text-white font-mono">POST /chat</strong>.
+                  Ask about specific protocols, contagion pathways, or risk metrics —
+                  the LLM contextualises results in natural language.
+                </p>
+              </div>
+              <div className="p-4 rounded-lg bg-white/5 border border-white/10">
+                <div className="flex items-center gap-2 mb-2">
+                  <ShieldCheck className="w-4 h-4 text-neon-purple" />
+                  <span className="text-sm font-bold text-white">Protocol Explainability</span>
+                </div>
+                <p className="text-xs text-text-secondary">
+                  Query <strong className="text-white font-mono">GET /topology/&#123;id&#125;/explain</strong>{" "}
+                  to get GNNExplainer-powered contagion pathway analysis showing which
+                  neighbour protocols most influence a given node's risk score.
+                </p>
+              </div>
+              <div className="p-4 rounded-lg bg-white/5 border border-white/10">
+                <div className="flex items-center gap-2 mb-2">
+                  <Lock className="w-4 h-4 text-amber-400" />
+                  <span className="text-sm font-bold text-white">Per-Address Credit & ZK</span>
+                </div>
+                <p className="text-xs text-text-secondary">
+                  Check any address's credit profile via{" "}
+                  <strong className="text-white font-mono">GET /credit/&#123;addr&#125;</strong>{" "}
+                  or generate a zero-knowledge proof of their credit tier via{" "}
+                  <strong className="text-white font-mono">GET /credit/&#123;addr&#125;/zk-proof</strong>.
+                </p>
+              </div>
             </div>
           </GlassPanel>
         </motion.section>

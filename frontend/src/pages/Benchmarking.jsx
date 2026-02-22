@@ -27,22 +27,26 @@ const SCENARIOS = {
   FLASH_LOAN_DRAIN: {
     label: "Flash Loan Drain",
     description: "Large flash loan ($10M) against a standard liquidity pool",
-    params: { flashLoanVolume: 10_000_000, oracleLagMs: 500, poolPrice: 2000, poolLiquidity: 1e12, enableLlmAttacker: false },
+    detailText: "Simulates uncollateralized flash loans exploiting oracle latency to drain AMM pool liquidity via slippage manipulation. A $10M loan tests maximum extraction against 500ms oracle lag.",
+    params: { flashLoanVolume: 10_000_000, oracleLagMs: 500, poolPrice: 2000, poolLiquidity: 1e12, enableLlmAttacker: false, maxRows: 50_000 },
   },
   ORACLE_EXPLOIT: {
     label: "Oracle Manipulation",
     description: "Moderate flash loan with high oracle latency (2s lag)",
-    params: { flashLoanVolume: 5_000_000, oracleLagMs: 2000, poolPrice: 2000, poolLiquidity: 1e12, enableLlmAttacker: false },
+    detailText: "Exploits extreme oracle staleness (2s lag) to front-run price updates and manipulate AMM spot price before the reference catches up. Moderate loan size ($5M) tests precision over brute force.",
+    params: { flashLoanVolume: 5_000_000, oracleLagMs: 2000, poolPrice: 2000, poolLiquidity: 1e12, enableLlmAttacker: false, maxRows: 50_000 },
   },
   HIGH_LIQUIDITY: {
     label: "High Liquidity Pool",
     description: "Large flash loan against a deep liquidity pool ($10T)",
-    params: { flashLoanVolume: 10_000_000, oracleLagMs: 500, poolPrice: 2000, poolLiquidity: 1e13, enableLlmAttacker: false },
+    detailText: "Stress-tests a resilient deep-liquidity pool where large swaps are absorbed with minimal slippage. Demonstrates how concentrated liquidity depth ($10T) neutralises flash loan attacks.",
+    params: { flashLoanVolume: 10_000_000, oracleLagMs: 500, poolPrice: 2000, poolLiquidity: 1e13, enableLlmAttacker: false, maxRows: 50_000 },
   },
   WHALE_ATTACK: {
     label: "Whale Attack ($100M)",
     description: "Massive flash loan testing pool resilience",
-    params: { flashLoanVolume: 100_000_000, oracleLagMs: 1000, poolPrice: 2000, poolLiquidity: 1e12, enableLlmAttacker: false },
+    detailText: "A $100M uncollateralized flash loan stress-tests pool resilience under extreme volume. Exposes how thin liquidity pools collapse under whale-scale extraction with 1s oracle delay.",
+    params: { flashLoanVolume: 100_000_000, oracleLagMs: 1000, poolPrice: 2000, poolLiquidity: 1e12, enableLlmAttacker: false, maxRows: 50_000 },
   },
 };
 

@@ -116,26 +116,31 @@ const SCENARIOS = {
   FLASH_LOAN_DRAIN: {
     label: "Flash Loan Drain Attack",
     description: "Massive flash loan exploiting oracle lag to drain pool liquidity",
+    detailText: "Simulates uncollateralized flash loans exploiting oracle latency to drain AMM pool liquidity via slippage manipulation. A $50M loan tests maximum extraction against 2s oracle lag.",
     params: { flashLoanVolume: 50_000_000, oracleLagMs: 2000, enableLlmAttacker: false },
   },
   ORACLE_MANIPULATION: {
     label: "Oracle Manipulation",
     description: "Moderate loan size but extreme oracle latency enables price manipulation",
+    detailText: "Exploits extreme oracle staleness (4.5s lag) to front-run price updates and manipulate AMM spot price before the reference catches up. Moderate loan size ($5M) tests precision over brute force.",
     params: { flashLoanVolume: 5_000_000, oracleLagMs: 4500, enableLlmAttacker: false },
   },
   HIGH_LIQUIDITY_POOL: {
     label: "High Liquidity Pool (Resilient)",
     description: "Deep liquidity absorbs attack with minimal slippage",
+    detailText: "Stress-tests a resilient deep-liquidity pool where large swaps are absorbed with minimal slippage. Demonstrates how concentrated liquidity depth neutralises flash loan attacks.",
     params: { flashLoanVolume: 10_000_000, oracleLagMs: 200, enableLlmAttacker: false },
   },
   AGENTIC_WHALE_ATTACK: {
     label: "Agentic AI Whale Attack",
     description: "LLM-guided adversarial agent optimizes multi-round attack strategy",
+    detailText: "LLM-guided adversarial agent optimises trade size, timing, and multi-round strategy across 10 attack rounds. Tests autonomous AI-driven exploit discovery against pool defences.",
     params: { flashLoanVolume: 25_000_000, oracleLagMs: 1500, enableLlmAttacker: true, llmRounds: 10 },
   },
   MICRO_EXPLOIT: {
     label: "Micro Exploit (Sandwich)",
     description: "Small, fast sandwich attack exploiting tight oracle windows",
+    detailText: "Small, fast sandwich attack exploiting tight 100ms oracle windows. Simulates MEV-style front-running and back-running to extract value from individual swaps.",
     params: { flashLoanVolume: 500_000, oracleLagMs: 100, enableLlmAttacker: false },
   },
 };
@@ -646,9 +651,14 @@ export default function Simulation() {
           </div>
 
           <div className="glass rounded-lg p-3 text-[11px] text-text-muted">
-            <span className="text-crisis-red font-bold">Flash Loan Attack:</span>{" "}
-            Simulates uncollateralized flash loans exploiting oracle latency
-            to drain AMM pool liquidity via slippage manipulation.
+            <span className="text-crisis-red font-bold">
+              {selectedScenario && SCENARIOS[selectedScenario]
+                ? SCENARIOS[selectedScenario].label + ":"
+                : "Flash Loan Attack:"}
+            </span>{" "}
+            {selectedScenario && SCENARIOS[selectedScenario]?.detailText
+              ? SCENARIOS[selectedScenario].detailText
+              : "Simulates uncollateralized flash loans exploiting oracle latency to drain AMM pool liquidity via slippage manipulation."}
             {enableLlmAttacker && (
               <span className="block mt-1">
                 <span className="text-stability-green font-bold">AI Agent:</span>{" "}

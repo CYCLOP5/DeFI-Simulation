@@ -11,6 +11,12 @@ import {
   Shield,
   Zap,
   TrendingDown,
+  ShieldCheck,
+  AlertTriangle,
+  Lock,
+  FileText,
+  MessageSquare,
+  Blocks,
 } from "lucide-react";
 import HeroGlobe from "../components/HeroGlobe";
 import FeatureCard from "../components/FeatureCard";
@@ -160,8 +166,8 @@ export default function Landing() {
           {[
             { value: "4,500+", label: "DeFi Protocols", icon: Shield },
             { value: "$1T+", label: "TVL Modeled", icon: TrendingDown },
-            { value: "13-dim", label: "GNN Feature Space", icon: BrainCircuit },
-            { value: "<1s", label: "Rust Simulation", icon: Zap },
+            { value: "14-dim", label: "GNN Feature Space", icon: BrainCircuit },
+            { value: "<1s", label: "Rust AMM Engine", icon: Zap },
           ].map(({ value, label, icon: Icon }, i) => (
             <FadeUp key={label} delay={i * 0.1}>
               <div className="flex flex-col items-center gap-2 p-8 md:p-10">
@@ -188,7 +194,7 @@ export default function Landing() {
           </FadeUp>
           <FadeUp delay={0.1}>
             <h2 className="font-[family-name:var(--font-display)] text-4xl sm:text-5xl font-bold mb-16 leading-tight">
-              Four Pillars of
+              Ten Pillars of
               <br />
               <span className="text-transparent bg-clip-text bg-gradient-to-r from-stability-green to-data-blue">
                 DeFi Intelligence
@@ -207,7 +213,7 @@ export default function Landing() {
             <FeatureCard
               icon={BrainCircuit}
               title="Graph Neural Network"
-              description="Edge-aware PNA with 13-dimensional features across the DeFi protocol topology. Predicts liquidation risk scores from on-chain signals."
+              description="3-layer Graph Attention Network (GAT) with 4 heads and 14-dimensional features across the DeFi topology. Predicts contagion risk from on-chain signals."
               color="blue"
               delay={0.1}
             />
@@ -224,6 +230,48 @@ export default function Landing() {
               description="Rust-powered AMM pool engine computing impermanent loss, slippage curves, and liquidation cascades under adversarial conditions."
               color="red"
               delay={0.3}
+            />
+            <FeatureCard
+              icon={ShieldCheck}
+              title="Credit Scoring Engine"
+              description="Dynamic 4-component credit scoring (repayment, collateral, exposure, interaction) with 7 tiers from AAA to C — both off-chain and on-chain via Solidity."
+              color="green"
+              delay={0.4}
+            />
+            <FeatureCard
+              icon={AlertTriangle}
+              title="Fraud Detection AI"
+              description="5-pattern detection engine: wash trading (Shannon entropy), oracle manipulation (z-score), flash loan attacks, liquidity poisoning, and pump-dump schemes."
+              color="red"
+              delay={0.5}
+            />
+            <FeatureCard
+              icon={Lock}
+              title="Zero-Knowledge Proofs"
+              description="Groth16 ZK proofs for private order commitments and credit tier privacy — Poseidon hash, Circom circuits, and on-chain verification."
+              color="purple"
+              delay={0.6}
+            />
+            <FeatureCard
+              icon={Blocks}
+              title="Smart Contract Suite"
+              description="11 Solidity contracts: lending pools, perpetual futures, options vaults (Black-Scholes), governance DAO, identity registry with 8 RBAC roles."
+              color="blue"
+              delay={0.7}
+            />
+            <FeatureCard
+              icon={FileText}
+              title="AI Audit Reports"
+              description="Institutional-grade PDF audit reports with themed layout, 11 sections, and LLM-powered AI Insight commentary alongside companion Markdown."
+              color="green"
+              delay={0.8}
+            />
+            <FeatureCard
+              icon={MessageSquare}
+              title="AI Chat Assistant"
+              description="LLM-powered DeFi risk analysis assistant that contextualises simulation results, explains contagion pathways, and answers protocol-specific queries."
+              color="blue"
+              delay={0.9}
             />
           </div>
         </div>

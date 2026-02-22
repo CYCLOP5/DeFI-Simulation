@@ -64,7 +64,7 @@ NUM_WORKERS = multiprocessing.cpu_count() or 4
 
 # ── memory safety caps ────────────────────────────────────────────────
 
-DEFAULT_MAX_ROWS = None           # None = use entire dataset (polars streams efficiently)
+DEFAULT_MAX_ROWS = 500_000        # safety cap — override with max_rows param (None → uses this default)
 TIME_ADVANCE_PER_BREACH = 2400     # advance anvil timestamp by 2400s (≈200 blocks × 12s) between breaches
 
 # V3 concentrated-liquidity tick range fallback: ±50% around initial price
@@ -1066,13 +1066,14 @@ def run_simulation(
     when max_rows is set, the dataset is sampled down to that size
     before processing to keep memory usage bounded.
     """
+    effective_max = max_rows or DEFAULT_MAX_ROWS
     LOG.info("═══ simulation start ═══  workers=%d  attack_volume=%.0f  "
              "oracle_latency=%.2fs  max_rows=%s",
              num_workers, attack_volume, oracle_latency,
-             max_rows or "all")
+             effective_max or "all")
 
     # ── load data (already capped via lazy scan when max_rows set) ────
-    df = load_swap_events(data_dir, max_rows=max_rows)
+    df = load_swap_events(data_dir, max_rows=effective_max)
 
     # extract initial pool state from the first row
     first = df.row(0, named=True)
@@ -1500,7 +1501,7 @@ def _ingest_aave_events(
     sup_dir = aave_base / "supplies"
     if sup_dir.exists():
         try:
-            df = pl.scan_parquet(str(sup_dir / "*.parquet")).collect(streaming=True)
+            df = pl.scan_parquet(str(sup_dir / "*.parquet")).head(50_000).collect(streaming=True)
             n = 0
             for row in df.iter_rows(named=True):
                 credit.record_collateral_change(
@@ -1519,7 +1520,7 @@ def _ingest_aave_events(
     bor_dir = aave_base / "borrows"
     if bor_dir.exists():
         try:
-            df = pl.scan_parquet(str(bor_dir / "*.parquet")).collect(streaming=True)
+            df = pl.scan_parquet(str(bor_dir / "*.parquet")).head(50_000).collect(streaming=True)
             n = 0
             for row in df.iter_rows(named=True):
                 credit.record_borrow(
@@ -1537,7 +1538,7 @@ def _ingest_aave_events(
     rep_dir = aave_base / "repays"
     if rep_dir.exists():
         try:
-            df = pl.scan_parquet(str(rep_dir / "*.parquet")).collect(streaming=True)
+            df = pl.scan_parquet(str(rep_dir / "*.parquet")).head(50_000).collect(streaming=True)
             n = 0
             for row in df.iter_rows(named=True):
                 credit.record_repayment(
@@ -1556,7 +1557,7 @@ def _ingest_aave_events(
     liq_dir = aave_base / "liquidations"
     if liq_dir.exists():
         try:
-            liq_df = pl.scan_parquet(str(liq_dir / "*.parquet")).collect(streaming=True)
+            liq_df = pl.scan_parquet(str(liq_dir / "*.parquet")).head(50_000).collect(streaming=True)
             n = 0
             for row in liq_df.iter_rows(named=True):
                 # pass debt_repaid when available in Aave data
@@ -1576,7 +1577,7 @@ def _ingest_aave_events(
     fl_dir = aave_base / "flash_loans"
     if fl_dir.exists():
         try:
-            fl_df = pl.scan_parquet(str(fl_dir / "*.parquet")).collect(streaming=True)
+            fl_df = pl.scan_parquet(str(fl_dir / "*.parquet")).head(50_000).collect(streaming=True)
             n = 0
             for row in fl_df.iter_rows(named=True):
                 anomaly.process_event({
