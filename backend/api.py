@@ -586,7 +586,7 @@ async def download_audit_report():
             detail="no simulation data available — run a simulation first",
         )
     try:
-        pdf_bytes = generate_audit_pdf(_last_full_metrics)
+        pdf_bytes = bytes(generate_audit_pdf(_last_full_metrics))
         return Response(
             content=pdf_bytes,
             media_type="application/pdf",
