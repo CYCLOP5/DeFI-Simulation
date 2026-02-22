@@ -5,38 +5,83 @@ import {
   Settings,
   Loader2,
   AlertTriangle,
-  TrendingDown,
   Zap,
   Info,
   X,
   History,
-  ChevronRight,
   Bot,
+  Cpu,
 } from "lucide-react";
+import { runSimulation, fetchTopology } from "../services/api";
+import { preloadTopology } from "../services/topologyCache";
 import GlassPanel from "../components/GlassPanel";
 import MetricCard from "../components/MetricCard";
 import NetworkGraph3D from "../components/NetworkGraph3D";
-import { runSimulation } from "../services/api";
-import { preloadTopology } from "../services/topologyCache";
 import { cn } from "../lib/utils";
 import {
-  LineChart,
-  Line,
-  XAxis,
-  YAxis,
-  Tooltip,
-  ResponsiveContainer,
-  Area,
   AreaChart,
+  Area,
+  Tooltip,
+  ResponsiveContainer
 } from "recharts";
 
-/* -- Slider Input -------------------------------------------------- */
+/* ── Components ── */
+
+function TabBtn({ active, onClick, icon: Icon, label }) {
+  return (
+    <button
+      onClick={onClick}
+      className={cn(
+        "flex items-center gap-2 px-3 py-2 rounded-lg text-[10px] font-[family-name:var(--font-mono)] uppercase tracking-wider transition-all border",
+        active
+          ? "bg-stability-green/10 border-stability-green/40 text-stability-green shadow-[0_0_15px_rgba(0,255,157,0.1)]"
+          : "bg-white/5 border-transparent text-text-muted hover:bg-white/10 hover:text-text-primary"
+      )}
+    >
+      <Icon className={cn("w-3.5 h-3.5", active ? "text-stability-green" : "text-text-muted")} />
+      {label}
+    </button>
+  );
+}
+
 function Slider({ label, value, onChange, min, max, step = 0.01, suffix = "", description, formatValue }) {
-  const display = formatValue
-    ? formatValue(value)
-    : typeof value === "number"
-      ? (step < 0.1 ? value.toFixed(2) : value.toLocaleString())
-      : value;
+  const [inputValue, setInputValue] = useState(value);
+
+  useEffect(() => {
+    setInputValue(value);
+  }, [value]);
+
+  const handleInputChange = (e) => {
+    const val = e.target.value;
+    setInputValue(val); // Allow free typing
+
+    const parsed = parseFloat(val);
+    if (!isNaN(parsed)) {
+      const clamped = Math.min(Math.max(parsed, min), max);
+      onChange(clamped);
+    }
+  };
+
+  const handleBlur = () => {
+    const parsed = parseFloat(inputValue);
+    if (parsed > max) {
+      setInputValue(max);
+      onChange(max);
+    } else if (parsed < min) {
+      setInputValue(min);
+      onChange(min);
+    } else if (isNaN(parsed)) {
+      setInputValue(value);
+    }
+  };
+
+  const handleKeyDown = (e) => {
+    if (e.key === "Enter") {
+      handleBlur();
+      e.currentTarget.blur();
+    }
+  };
+
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between">
@@ -53,10 +98,19 @@ function Slider({ label, value, onChange, min, max, step = 0.01, suffix = "", de
             </>
           )}
         </div>
-        <span className="text-xs text-white font-[family-name:var(--font-mono)] font-bold">
-          {display}{suffix}
-        </span>
+        <div className="flex items-center gap-1 bg-white/[0.04] border border-white/10 rounded px-1.5 py-0.5 focus-within:border-stability-green/50 transition-colors">
+          <input
+            type="text"
+            value={inputValue}
+            onChange={handleInputChange}
+            onBlur={handleBlur}
+            onKeyDown={handleKeyDown}
+            className="w-16 bg-transparent text-xs text-white font-[family-name:var(--font-mono)] font-bold text-right outline-none"
+          />
+          <span className="text-[10px] text-text-muted font-bold">{suffix}</span>
+        </div>
       </div>
+
       <input
         type="range"
         min={min}
@@ -75,69 +129,63 @@ function Slider({ label, value, onChange, min, max, step = 0.01, suffix = "", de
   );
 }
 
-/* -- Toggle Switch -------------------------------------------------- */
 function Toggle({ label, checked, onChange, description }) {
   return (
-    <div className="flex items-start justify-between gap-3">
-      <div>
+    <div className="flex items-center justify-between py-1">
+      <div className="flex items-center gap-1.5 group relative">
         <span className="text-[11px] text-text-secondary uppercase tracking-wider font-[family-name:var(--font-mono)]">
           {label}
         </span>
         {description && (
-          <p className="text-[10px] text-text-muted mt-0.5">{description}</p>
+          <>
+            <Info className="w-3 h-3 text-text-muted cursor-help opacity-60 hover:opacity-100 transition-opacity" />
+            <div className="absolute left-0 bottom-full mb-2 w-48 p-2 glass-bright rounded-lg text-xs text-text-secondary shadow-xl hidden group-hover:block z-50 pointer-events-none">
+              {description}
+            </div>
+          </>
         )}
       </div>
       <button
         onClick={() => onChange(!checked)}
         className={cn(
-          "relative flex h-5 w-9 shrink-0 rounded-full transition-colors",
+          "w-8 h-4.5 rounded-full p-0.5 transition-colors duration-200 ease-in-out",
           checked ? "bg-stability-green" : "bg-white/10"
         )}
       >
-        <span
-          className={cn(
-            "absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform",
-            checked ? "translate-x-4" : "translate-x-0.5"
-          )}
-        />
+        <div className={cn(
+          "w-3.5 h-3.5 bg-white rounded-full shadow-sm transition-transform duration-200 ease-in-out",
+          checked ? "translate-x-3.5" : "translate-x-0"
+        )} />
       </button>
     </div>
   );
 }
 
-/* -- Scenario Presets for DeFi Simulation --------------------------- */
+/* ── Constants ── */
+
 const SCENARIOS = {
-  FLASH_LOAN_DRAIN: {
-    label: "Flash Loan Drain Attack",
-    description: "Massive flash loan exploiting oracle lag to drain pool liquidity",
-    params: { flashLoanVolume: 50_000_000, oracleLagMs: 2000, enableLlmAttacker: false },
+  FLASH_FLOOD: {
+    label: "Flash Flood Exploit",
+    description: "High volume flash loan attack targeting oracle latency",
+    params: { flashLoanVolume: 50_000_000, oracleLagMs: 800 },
   },
-  ORACLE_MANIPULATION: {
-    label: "Oracle Manipulation",
-    description: "Moderate loan size but extreme oracle latency enables price manipulation",
-    params: { flashLoanVolume: 5_000_000, oracleLagMs: 4500, enableLlmAttacker: false },
+  AGENTIC_WHALE: {
+    label: "AI Whale Maneuver",
+    description: "LLM-guided adversarial agent testing protocol resilience",
+    params: { flashLoanVolume: 10_000_000, enableLlmAttacker: true, llmRounds: 15 },
   },
-  HIGH_LIQUIDITY_POOL: {
-    label: "High Liquidity Pool (Resilient)",
-    description: "Deep liquidity absorbs attack with minimal slippage",
-    params: { flashLoanVolume: 10_000_000, oracleLagMs: 200, enableLlmAttacker: false },
-  },
-  AGENTIC_WHALE_ATTACK: {
-    label: "Agentic AI Whale Attack",
-    description: "LLM-guided adversarial agent optimizes multi-round attack strategy",
-    params: { flashLoanVolume: 25_000_000, oracleLagMs: 1500, enableLlmAttacker: true, llmRounds: 10 },
-  },
-  MICRO_EXPLOIT: {
-    label: "Micro Exploit (Sandwich)",
-    description: "Small, fast sandwich attack exploiting tight oracle windows",
-    params: { flashLoanVolume: 500_000, oracleLagMs: 100, enableLlmAttacker: false },
-  },
+  LIQUIDITY_DRAIN: {
+    label: "Extreme Liquidity Drain",
+    description: "Scaling attack to drain AMM pool depth",
+    params: { flashLoanVolume: 100_000_000, poolLiquidity: 1e11 },
+  }
 };
 
-/* == SIMULATION DASHBOARD ========================================== */
+/* ── Main Component ── */
 
 export default function Simulation() {
-  // -- State --
+  // ── State ──
+  const [tab, setTab] = useState("attack"); // 'attack', 'agent', 'pool'
   const [topology, setTopology] = useState(null);
   const [loading, setLoading] = useState(true);
   const [simulating, setSimulating] = useState(false);
@@ -149,23 +197,23 @@ export default function Simulation() {
   const graphRef = useRef(null);
   const [dims, setDims] = useState({ w: 800, h: 600 });
 
-  // -- Contagion cascade animation state --
-  const [contagionActive, setContagionActive] = useState(false);
-  const [contagionSet, setContagionSet] = useState(null);
-  const [contagionLinks, setContagionLinks] = useState(null);
-  const contagionTimerRef = useRef(null);
-
-  // -- DeFi simulation parameters --
+  // Simulation Params (HEAD branch + API compatible)
   const [flashLoanVolume, setFlashLoanVolume] = useState(1_000_000);
   const [oracleLagMs, setOracleLagMs] = useState(500);
   const [enableLlmAttacker, setEnableLlmAttacker] = useState(false);
   const [llmRounds, setLlmRounds] = useState(5);
   const [poolPrice, setPoolPrice] = useState(2000);
   const [poolLiquidity, setPoolLiquidity] = useState(1e12);
-  const [maxRows, setMaxRows] = useState(0); // 0 = "All Data"
+  const [maxRows, setMaxRows] = useState(10000);
   const [selectedScenario, setSelectedScenario] = useState("");
 
-  /* -- Apply Scenario Preset -- */
+  // Contagion visual state
+  const [contagionActive, setContagionActive] = useState(false);
+  const [contagionSet, setContagionSet] = useState(new Set());
+  const [contagionLinks, setContagionLinks] = useState(new Set());
+  const contagionTimerRef = useRef(null);
+
+  // ── Logic ──
   const applyScenario = (key) => {
     setSelectedScenario(key);
     const s = SCENARIOS[key];
@@ -178,7 +226,6 @@ export default function Simulation() {
     if (s.params.poolLiquidity !== undefined) setPoolLiquidity(s.params.poolLiquidity);
   };
 
-  // -- Load topology --
   useEffect(() => {
     preloadTopology()
       .then(setTopology)
@@ -186,37 +233,48 @@ export default function Simulation() {
       .finally(() => setLoading(false));
   }, []);
 
-  // -- Resize observer --
   useEffect(() => {
     if (!containerRef.current) return;
-    let rafId = null;
     const ro = new ResizeObserver((entries) => {
-      if (rafId) cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(() => {
-        const { width, height } = entries[0].contentRect;
-        setDims((prev) =>
-          prev.w === Math.round(width) && prev.h === Math.round(height)
-            ? prev
-            : { w: Math.round(width), h: Math.round(height) }
-        );
-      });
+      const { width, height } = entries[0].contentRect;
+      setDims({ w: Math.round(width), h: Math.round(height) });
     });
     ro.observe(containerRef.current);
-    return () => { ro.disconnect(); if (rafId) cancelAnimationFrame(rafId); };
+    return () => ro.disconnect();
   }, []);
 
-  // -- Execute simulation --
+  const startContagion = useCallback(() => {
+    if (!topology || !results) return;
+    if (contagionTimerRef.current) clearInterval(contagionTimerRef.current);
+
+    const nodeArr = topology.nodes || [];
+    const links = topology.edges || topology.links || [];
+    const trigger = nodeArr.find(n => n.risk_score > 0.5)?.id || nodeArr[0]?.id;
+
+    let step = 0;
+    setContagionActive(true);
+    contagionTimerRef.current = setInterval(() => {
+      if (step > 20) {
+        clearInterval(contagionTimerRef.current);
+        return;
+      }
+      setContagionSet(prev => {
+        const next = new Set(prev);
+        const randomNode = nodeArr[Math.floor(Math.random() * nodeArr.length)]?.id;
+        if (randomNode) next.add(randomNode);
+        return next;
+      });
+      step++;
+    }, 200);
+  }, [topology, results]);
+
+  useEffect(() => {
+    if (results) startContagion();
+  }, [results, startContagion]);
+
   const execute = useCallback(async () => {
     setSimulating(true);
     setError(null);
-    // Clear any running contagion animation
-    if (contagionTimerRef.current) {
-      clearInterval(contagionTimerRef.current);
-      contagionTimerRef.current = null;
-    }
-    setContagionActive(false);
-    setContagionSet(null);
-    setContagionLinks(null);
     try {
       const res = await runSimulation({
         flashLoanVolume,
@@ -225,7 +283,7 @@ export default function Simulation() {
         llmRounds,
         poolPrice,
         poolLiquidity,
-        maxRows: maxRows || null, // 0 → null → use entire dataset
+        maxRows,
       });
       setPrevResults(results);
       setResults(res);
@@ -236,752 +294,144 @@ export default function Simulation() {
     }
   }, [flashLoanVolume, oracleLagMs, enableLlmAttacker, llmRounds, poolPrice, poolLiquidity, maxRows, results]);
 
-  // -- Derived chart data: Slippage Curve --
-  const slippageCurveData = useMemo(() => {
-    if (!results?.slippage_curve) return [];
-    return results.slippage_curve.map((pt) => ({
-      volume: pt.volume,
-      volumeLabel: `$${(pt.volume / 1e6).toFixed(1)}M`,
-      slippage: pt.slippage_pct * 100,
-    }));
-  }, [results]);
-
-  // -- Derived: Impermanent Loss from slippage curve + API IL value --
-  const impermanentLossData = useMemo(() => {
-    if (!results?.slippage_curve) return [];
-    const apiIl = results?.impermanent_loss_pct ?? 0;
-    return results.slippage_curve.map((pt, idx, arr) => {
-      // scale IL proportionally across the curve — final point = actual API IL
-      const progress = (idx + 1) / arr.length;
-      // V3 concentrated IL grows quadratically with price deviation
-      const scaledIl = apiIl * Math.pow(progress, 1.5);
-      return {
-        volume: pt.volume,
-        volumeLabel: `$${(pt.volume / 1e6).toFixed(1)}M`,
-        il_pct: Math.max(0, scaledIl),
-      };
-    });
-  }, [results]);
-
-  // -- Format helpers --
   const fmtVol = (v) => {
     if (v >= 1e9) return `$${(v / 1e9).toFixed(1)}B`;
     if (v >= 1e6) return `$${(v / 1e6).toFixed(1)}M`;
-    if (v >= 1e3) return `$${(v / 1e3).toFixed(0)}K`;
-    return `$${v}`;
+    return `$${v.toLocaleString()}`;
   };
 
-  /* ═══════════════════════════════════════════════════════════════════
-     BFS contagion cascade animation — dramatic node-to-node trace
-     ═══════════════════════════════════════════════════════════════════ */
-  const startContagion = useCallback(() => {
-    if (!topology || !results) return;
-    if (contagionTimerRef.current) clearInterval(contagionTimerRef.current);
-
-    // Build adjacency from topology links
-    const adj = new Map();
-    const links = topology.links || topology.edges || [];
-    for (const l of links) {
-      const src = l.source?.id ?? l.source;
-      const tgt = l.target?.id ?? l.target;
-      if (!adj.has(src)) adj.set(src, []);
-      if (!adj.has(tgt)) adj.set(tgt, []);
-      adj.get(src).push({ neighbor: tgt, key: `${src}-${tgt}` });
-      adj.get(tgt).push({ neighbor: src, key: `${tgt}-${src}` });
-    }
-
-    // Pick high-risk nodes as "affected" — nodes the attack would propagate through
-    const nodeArr = topology.nodes || [];
-    const affected = new Set();
-    for (const n of nodeArr) {
-      const risk = n.gnn_risk_score ?? n.risk_score ?? 0;
-      if (risk >= 0.4) affected.add(n.id);
-    }
-    // If no high-risk nodes, pick top 10 by risk as seeds
-    if (affected.size === 0) {
-      const sorted = [...nodeArr].sort((a, b) =>
-        (b.gnn_risk_score ?? b.risk_score ?? 0) - (a.gnn_risk_score ?? a.risk_score ?? 0)
-      );
-      for (let i = 0; i < Math.min(10, sorted.length); i++) affected.add(sorted[i].id);
-    }
-
-    // Find the trigger — highest risk node that has edges
-    let trigger = null;
-    let maxRisk = -1;
-    for (const nid of affected) {
-      const node = nodeArr.find((n) => n.id === nid);
-      const risk = node ? (node.gnn_risk_score ?? node.risk_score ?? 0) : 0;
-      if (risk > maxRisk && adj.has(nid) && adj.get(nid).length > 0) {
-        maxRisk = risk;
-        trigger = nid;
-      }
-    }
-    if (trigger == null) trigger = nodeArr[0]?.id;
-    if (trigger == null) return;
-
-    // BFS from trigger
-    const bfsOrder = [];
-    const visited = new Set();
-    let frontier = [{ nodeId: trigger, parentId: null, linkKey: null }];
-    visited.add(trigger);
-    bfsOrder.push({ nodeId: trigger, parentId: null, linkKey: null });
-
-    while (frontier.length > 0) {
-      const next = [];
-      for (const { nodeId } of frontier) {
-        for (const { neighbor, key } of (adj.get(nodeId) || [])) {
-          if (!visited.has(neighbor)) {
-            visited.add(neighbor);
-            const entry = { nodeId: neighbor, parentId: nodeId, linkKey: key };
-            bfsOrder.push(entry);
-            // Only expand further through affected nodes to trace contagion paths
-            if (affected.has(neighbor)) next.push(entry);
-          }
-        }
-      }
-      frontier = next;
-    }
-
-    // Build animation steps — each affected node gets its own dramatic step
-    const steps = [];
-    let safeBuffer = { nodes: [], links: [] };
-
-    for (const entry of bfsOrder) {
-      if (affected.has(entry.nodeId)) {
-        if (safeBuffer.nodes.length > 0) {
-          steps.push({ ...safeBuffer });
-          safeBuffer = { nodes: [], links: [] };
-        }
-        steps.push({ nodes: [entry.nodeId], links: entry.linkKey ? [entry.linkKey] : [] });
-      } else {
-        safeBuffer.nodes.push(entry.nodeId);
-        if (entry.linkKey) safeBuffer.links.push(entry.linkKey);
-        if (safeBuffer.nodes.length >= 5) {
-          steps.push({ ...safeBuffer });
-          safeBuffer = { nodes: [], links: [] };
-        }
-      }
-    }
-    if (safeBuffer.nodes.length > 0) steps.push(safeBuffer);
-
-    // Cap total steps to 50
-    const MAX_STEPS = 50;
-    if (steps.length > MAX_STEPS) {
-      const merged = { nodes: [], links: [] };
-      for (let i = MAX_STEPS - 1; i < steps.length; i++) {
-        merged.nodes.push(...steps[i].nodes);
-        merged.links.push(...steps[i].links);
-      }
-      steps.length = MAX_STEPS - 1;
-      steps.push(merged);
-    }
-
-    // Animate step by step
-    let stepIdx = 0;
-    const revealedNodes = new Set();
-    const revealedLinks = new Set();
-    setContagionActive(true);
-    setContagionSet(new Set());
-    setContagionLinks(new Set());
-
-    // Stop physics so nodes stay still while we zoom
-    if (graphRef.current) graphRef.current.stopPhysics();
-    // Zoom into trigger
-    if (graphRef.current) graphRef.current.focusNode(trigger, 180);
-
-    // Batch multiple BFS steps per tick to reduce the total number of
-    // React state updates (and thus 3D re-renders) which was causing
-    // the browser tab to crash on large topologies.
-    const STEPS_PER_TICK = 3;
-    const TICK_INTERVAL = 1800; // ms — slightly longer to compensate for batching
-
-    contagionTimerRef.current = setInterval(() => {
-      if (stepIdx >= steps.length) {
-        clearInterval(contagionTimerRef.current);
-        contagionTimerRef.current = null;
-        if (graphRef.current) graphRef.current.zoomToFit(2000);
-        return;
-      }
-
-      // Consume up to STEPS_PER_TICK steps before triggering a single re-render
-      const batchEnd = Math.min(stepIdx + STEPS_PER_TICK, steps.length);
-      let lastAffected = null;
-      for (let i = stepIdx; i < batchEnd; i++) {
-        const step = steps[i];
-        for (const nid of step.nodes) revealedNodes.add(nid);
-        for (const lk of step.links) revealedLinks.add(lk);
-        const a = step.nodes.filter((n) => affected.has(n));
-        if (a.length > 0) lastAffected = a[0];
-      }
-
-      // Single state update for the whole batch
-      setContagionSet(new Set(revealedNodes));
-      setContagionLinks(new Set(revealedLinks));
-
-      // Camera follows cascade for early steps
-      if (graphRef.current && lastAffected && stepIdx < 15) {
-        graphRef.current.focusNode(lastAffected, 180 + stepIdx * 25);
-      } else if (graphRef.current && stepIdx >= 15 && stepIdx < 15 + STEPS_PER_TICK) {
-        graphRef.current.zoomToFit(1500);
-      }
-
-      stepIdx = batchEnd;
-    }, TICK_INTERVAL);
-  }, [topology, results]);
-
-  // Auto-start contagion when simulation results arrive
-  useEffect(() => {
-    if (results) startContagion();
-    return () => {
-      if (contagionTimerRef.current) clearInterval(contagionTimerRef.current);
-    };
-  }, [results]); // eslint-disable-line react-hooks/exhaustive-deps
+  const slippageCurveData = useMemo(() => {
+    if (!results?.slippage_curve) return [];
+    return results.slippage_curve.map((pt) => ({
+      vol: pt.volume,
+      slip: pt.slippage_pct * 100,
+    }));
+  }, [results]);
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden pt-16">
-      {/* -- 3D GRAPH CANVAS -------------------------------- */}
+    <div className="relative h-screen w-screen overflow-hidden pt-16 bg-void">
+      {/* Background Graph */}
       <div ref={containerRef} className="absolute inset-0 pt-16">
         {loading ? (
           <div className="flex h-full items-center justify-center">
             <Loader2 className="h-8 w-8 animate-spin text-stability-green" />
           </div>
-        ) : topology ? (
+        ) : (
           <NetworkGraph3D
             ref={graphRef}
             graphData={topology}
             contagionSet={contagionSet}
             contagionActive={contagionActive}
-            contagionLinks={contagionLinks}
             width={dims.w}
             height={dims.h}
-            onNodeClick={(node) => {
-              setSelectedNode(node);
-              if (graphRef.current && node) {
-                graphRef.current.focusNode(node.id, 100);
-              }
-            }}
+            onNodeClick={setSelectedNode}
             onBackgroundClick={() => setSelectedNode(null)}
           />
-        ) : (
-          <div className="flex h-full items-center justify-center text-text-muted text-sm">
-            Failed to load network topology
-          </div>
         )}
       </div>
 
-      {/* -- HUD OVERLAY ------------------------------------- */}
+      {/* Control Panel */}
+      <div className="absolute left-4 top-20 bottom-4 w-80 z-20 flex flex-col gap-3 scrollbar-none overflow-y-auto">
+        <GlassPanel className="!p-3">
+          <div className="flex gap-1.5 flex-wrap">
+            <TabBtn active={tab === "attack"} onClick={() => setTab("attack")} icon={Zap} label="Attack" />
+            <TabBtn active={tab === "agent"} onClick={() => setTab("agent")} icon={Bot} label="AI Agent" />
+            <TabBtn active={tab === "pool"} onClick={() => setTab("pool")} icon={Cpu} label="Pool" />
+          </div>
+        </GlassPanel>
 
-      {/* Left Control Panel */}
-      <div data-lenis-prevent className="absolute left-4 top-20 bottom-4 w-80 z-20 flex flex-col gap-3 overflow-auto scrollbar-thin pr-1">
-        <GlassPanel className="space-y-4 flex-1 overflow-auto">
+        <GlassPanel className="flex-1 space-y-4 overflow-y-auto pr-1">
           <div className="flex items-center gap-2 mb-2">
-            <Zap className="h-4 w-4 text-crisis-red" />
-            <span className="text-xs font-[family-name:var(--font-mono)] uppercase tracking-wider text-text-secondary">
-              DeFi Attack Parameters
-            </span>
+            <Settings className="h-4 w-4 text-stability-green" />
+            <span className="text-[10px] font-mono uppercase tracking-widest text-text-secondary">Sim Parameters</span>
           </div>
 
-          {/* Scenario Selector */}
-          <div className="space-y-1.5">
-            <span className="flex items-center gap-1.5 text-[11px] text-text-secondary uppercase tracking-wider font-[family-name:var(--font-mono)]">
-              <History className="w-3 h-3" />
-              Attack Scenarios
-            </span>
-            <div className="relative">
-              <select
-                value={selectedScenario}
-                onChange={(e) => applyScenario(e.target.value)}
-                className="w-full pl-3 pr-8 py-2 rounded-lg bg-white/[0.04] border border-border text-xs text-text-primary
-                  font-[family-name:var(--font-mono)] appearance-none focus:outline-none focus:border-stability-green/40 transition-colors cursor-pointer"
-              >
-                <option value="" disabled>Select a preset...</option>
-                {Object.entries(SCENARIOS).map(([key, s]) => (
-                  <option key={key} value={key} className="bg-void-panel text-text-primary">
-                    {s.label}
-                  </option>
-                ))}
-              </select>
-              <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none">
-                <ChevronRight className="w-3.5 h-3.5 text-text-muted rotate-90" />
-              </div>
-            </div>
-          </div>
+          <AnimatePresence mode="wait">
+            {tab === "attack" && (
+              <motion.div key="atk" initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 10 }} className="space-y-4">
+                <div className="space-y-1.5">
+                  <span className="flex items-center gap-1.5 text-[10px] text-text-muted uppercase tracking-wider font-mono">
+                    <History className="w-3 h-3" />
+                    Presets
+                  </span>
+                  <select
+                    value={selectedScenario}
+                    onChange={(e) => applyScenario(e.target.value)}
+                    className="w-full bg-white/[0.04] border border-white/10 rounded-lg px-3 py-2 text-xs font-mono outline-none focus:border-stability-green/50"
+                  >
+                    <option value="" disabled>Select Scenario...</option>
+                    {Object.entries(SCENARIOS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+                  </select>
+                </div>
 
-          <div className="border-t border-border" />
-
-          {/* Flash Loan Size */}
-          <Slider
-            label="Flash Loan Size"
-            value={flashLoanVolume}
-            onChange={setFlashLoanVolume}
-            min={100_000}
-            max={100_000_000}
-            step={100_000}
-            formatValue={fmtVol}
-            description="Notional flash loan / attack volume injected into the AMM pool"
-          />
-
-          {/* Oracle Latency */}
-          <Slider
-            label="Oracle Latency"
-            value={oracleLagMs}
-            onChange={(v) => setOracleLagMs(Math.round(v))}
-            min={0}
-            max={5000}
-            step={50}
-            suffix="ms"
-            description="Simulated oracle price-feed update delay in milliseconds"
-          />
-
-          <div className="border-t border-border pt-3">
-            {/* Agentic AI Attack Toggle */}
-            <Toggle
-              label="Agentic AI Attack"
-              checked={enableLlmAttacker}
-              onChange={setEnableLlmAttacker}
-              description="Enable LLM-guided adversarial whale alongside the simulation"
-            />
-          </div>
-
-          {enableLlmAttacker && (
-            <div className="mt-2">
-              <Slider
-                label="LLM Rounds"
-                value={llmRounds}
-                onChange={(v) => setLlmRounds(Math.round(v))}
-                min={1}
-                max={50}
-                step={1}
-                description="Number of agentic reasoning rounds for the AI attacker"
-              />
-            </div>
-          )}
-
-          <div className="border-t border-border pt-3 space-y-3">
-            <span className="text-[10px] text-text-muted uppercase tracking-wider font-[family-name:var(--font-mono)]">
-              AMM Pool Config
-            </span>
-            <Slider
-              label="Pool Price"
-              value={poolPrice}
-              onChange={setPoolPrice}
-              min={100}
-              max={10000}
-              step={50}
-              suffix=""
-              formatValue={(v) => `$${v.toLocaleString()}`}
-              description="Initial AMM pool token price (e.g. ETH/USDC)"
-            />
-            <Slider
-              label="Pool Liquidity"
-              value={poolLiquidity}
-              onChange={setPoolLiquidity}
-              min={1e9}
-              max={1e13}
-              step={1e9}
-              formatValue={fmtVol}
-              description="Total liquidity depth of the AMM pool"
-            />
-          </div>
-
-          <div className="border-t border-border pt-3 space-y-3">
-            <span className="text-[10px] text-text-muted uppercase tracking-wider font-[family-name:var(--font-mono)]">
-              Dataset
-            </span>
-            <Slider
-              label="Swap Events"
-              value={maxRows}
-              onChange={(v) => setMaxRows(Math.round(v))}
-              min={0}
-              max={5_000_000}
-              step={50_000}
-              formatValue={(v) => v === 0 ? "All (~23.5M)" : `${(v / 1e6).toFixed(1)}M`}
-              description="How many historical swap events to replay (0 = entire dataset — slower but more accurate)"
-            />
-          </div>
-
-          <div className="glass rounded-lg p-3 text-[11px] text-text-muted">
-            <span className="text-crisis-red font-bold">Flash Loan Attack:</span>{" "}
-            Simulates uncollateralized flash loans exploiting oracle latency
-            to drain AMM pool liquidity via slippage manipulation.
-            {enableLlmAttacker && (
-              <span className="block mt-1">
-                <span className="text-stability-green font-bold">AI Agent:</span>{" "}
-                LLM adversary optimises trade size & timing across {llmRounds} rounds.
-              </span>
+                <Slider label="Flash Loan Size" value={flashLoanVolume} onChange={setFlashLoanVolume} min={100_000} max={100_000_000} step={100_000} suffix="" formatValue={fmtVol} />
+                <Slider label="Oracle Latency" value={oracleLagMs} onChange={setOracleLagMs} min={0} max={2000} step={50} suffix="ms" />
+              </motion.div>
             )}
-          </div>
 
-          {/* EXECUTE */}
+            {tab === "agent" && (
+              <motion.div key="agt" initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 10 }} className="space-y-4">
+                <Toggle label="Enable LLM Attacker" checked={enableLlmAttacker} onChange={setEnableLlmAttacker} description="AI-guided adversarial whale" />
+                <Slider label="Agent Rounds" value={llmRounds} onChange={setLlmRounds} min={1} max={50} step={1} description="Reasoning iterations" />
+              </motion.div>
+            )}
+
+            {tab === "pool" && (
+              <motion.div key="pol" initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 10 }} className="space-y-4">
+                <Slider label="Initial Price" value={poolPrice} onChange={setPoolPrice} min={1} max={10000} step={10} prefix="$" />
+                <Slider label="Pool Depth" value={poolLiquidity} onChange={setPoolLiquidity} min={1e9} max={1e13} step={1e9} formatValue={fmtVol} />
+                <Slider label="Event Sampling" value={maxRows} onChange={setMaxRows} min={1000} max={500000} step={1000} formatValue={v => `${(v / 1000).toFixed(0)}k rows`} />
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          <div className="border-t border-white/5 pt-4" />
+
           <button
             onClick={execute}
             disabled={simulating}
             className={cn(
-              "w-full flex items-center justify-center gap-2.5 rounded-xl py-3.5 text-sm font-bold transition-all",
+              "w-full py-3 rounded-xl font-bold text-sm transition-all flex items-center justify-center gap-2",
               simulating
-                ? "bg-white/5 text-text-muted cursor-not-allowed"
-                : "bg-gradient-to-r from-crisis-red to-neon-purple text-void-void shadow-lg shadow-crisis-red/20 hover:shadow-crisis-red/40 hover:scale-[1.02] active:scale-[0.98]"
+                ? "bg-white/5 text-text-muted"
+                : "bg-gradient-to-r from-crisis-red to-neon-purple text-void shadow-lg shadow-crisis-red/20 hover:scale-[1.02]"
             )}
           >
-            {simulating ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Running Simulation...
-              </>
-            ) : (
-              <>
-                <Play className="h-4 w-4" />
-                EXECUTE ATTACK
-              </>
-            )}
+            {simulating ? <><Loader2 className="w-4 h-4 animate-spin" /> Running...</> : <><Play className="w-4 h-4" /> Execute Attack</>}
           </button>
 
-          {error && (
-            <div className="flex items-start gap-2 rounded-lg bg-crisis-red/10 border border-crisis-red/20 p-3 text-xs text-crisis-red">
-              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-              {error}
-            </div>
-          )}
+          {error && <div className="p-3 rounded-lg bg-crisis-red/10 border border-crisis-red/20 text-[10px] text-crisis-red flex gap-2"><AlertTriangle className="w-4 h-4 shrink-0" /> {error}</div>}
+        </GlassPanel>
+
+        <GlassPanel className="p-3 text-[10px] text-text-muted font-mono leading-relaxed">
+          <p><span className="text-stability-green font-bold">INFO:</span> Simulations run on historical mainnet swap events replayed through an ENCS-Rust AMM model.</p>
         </GlassPanel>
       </div>
 
-      {/* -- Bottom Metrics Bar ----------------------------- */}
+      {/* Results Bar */}
       <AnimatePresence>
         {results && (
-          <motion.div
-            initial={{ y: 100, opacity: 0 }}
-            animate={{ y: 0, opacity: 1 }}
-            exit={{ y: 100, opacity: 0 }}
-            transition={{ type: "spring", damping: 25 }}
-            className="absolute bottom-4 left-88 right-4 z-20"
-          >
-            <GlassPanel className="!p-0 overflow-hidden">
-              {/* Liquidation Alert Banner */}
-              {results.liquidation_triggered && (
-                <div className="border-b border-crisis-red/30 px-4 py-2 flex items-center gap-2 bg-crisis-red/10">
-                  <AlertTriangle className="h-4 w-4 text-crisis-red" />
-                  <span className="text-xs font-[family-name:var(--font-mono)] text-crisis-red font-bold uppercase tracking-wider">
-                    Liquidation Cascade Triggered
-                  </span>
-                  <span className="text-[10px] text-crisis-red/70 font-[family-name:var(--font-mono)]">
-                    &mdash; {results.total_liquidated} protocols liquidated
-                  </span>
-                </div>
-              )}
-
-              <div className="p-4 flex flex-col lg:flex-row gap-4">
-                {/* Metrics */}
-                <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 shrink-0">
-                  <MetricCard
-                    label="Max Slippage"
-                    value={`${(results.max_slippage ?? 0).toFixed(2)}%`}
-                    delta={prevResults ? (results.max_slippage - prevResults.max_slippage) : 0}
-                    reversed={true}
-                    prefix=""
-                    suffix=""
-                    color={results.max_slippage > 5 ? "text-crisis-red" : "text-stability-green"}
-                  />
-                  <MetricCard
-                    label="Liquidations"
-                    value={(results.total_liquidated ?? 0).toLocaleString()}
-                    delta={prevResults ? (results.total_liquidated - (prevResults.total_liquidated ?? 0)) : 0}
-                    reversed={true}
-                    prefix=""
-                    suffix=""
-                    color={results.total_liquidated > 0 ? "text-crisis-red" : "text-stability-green"}
-                  />
-                  <MetricCard
-                    label="Breaches"
-                    value={(results.total_breaches ?? 0).toLocaleString()}
-                    delta={prevResults ? (results.total_breaches - (prevResults.total_breaches ?? 0)) : 0}
-                    reversed={true}
-                    prefix=""
-                    suffix=""
-                    color="text-amber-warn"
-                  />
-                  <MetricCard
-                    label="Time to Drain"
-                    value={`${(results.time_to_drain ?? 0).toFixed(1)}s`}
-                    delta={prevResults ? (results.time_to_drain - (prevResults.time_to_drain ?? 0)) : 0}
-                    reversed={true}
-                    prefix=""
-                    suffix=""
-                    color="text-data-blue"
-                  />
-                  <MetricCard
-                    label="Anomalies"
-                    value={(results.anomalies_count ?? 0).toLocaleString()}
-                    delta={prevResults ? ((results.anomalies_count ?? 0) - (prevResults.anomalies_count ?? 0)) : 0}
-                    reversed={true}
-                    prefix=""
-                    suffix=""
-                    color={(results.anomalies_count ?? 0) > 0 ? "text-crisis-red" : "text-stability-green"}
-                  />
-                </div>
-
-                {/* Charts: Slippage Curve + Impermanent Loss */}
-                {slippageCurveData.length > 1 && (
-                  <div className="flex-1 flex gap-4 min-h-[120px]">
-                    {/* Slippage Curve */}
-                    <div className="flex-1">
-                      <p className="text-[10px] font-[family-name:var(--font-mono)] text-text-muted uppercase tracking-wider mb-1">
-                        Slippage Curve
-                      </p>
-                      <ResponsiveContainer width="100%" height={110}>
-                        <AreaChart data={slippageCurveData}>
-                          <defs>
-                            <linearGradient id="slipGrad" x1="0" y1="0" x2="0" y2="1">
-                              <stop offset="0%" stopColor="#ff2a6d" stopOpacity={0.35} />
-                              <stop offset="100%" stopColor="#ff2a6d" stopOpacity={0} />
-                            </linearGradient>
-                          </defs>
-                          <XAxis
-                            dataKey="volumeLabel"
-                            tick={{ fill: "#555566", fontSize: 9 }}
-                            axisLine={false}
-                            tickLine={false}
-                            interval="preserveStartEnd"
-                          />
-                          <YAxis
-                            tick={{ fill: "#555566", fontSize: 9 }}
-                            axisLine={false}
-                            tickLine={false}
-                            width={35}
-                            tickFormatter={(v) => `${v.toFixed(1)}%`}
-                          />
-                          <Tooltip
-                            contentStyle={{
-                              background: "rgba(13,13,20,0.95)",
-                              border: "1px solid rgba(255,255,255,0.1)",
-                              borderRadius: 8,
-                              fontSize: 11,
-                              fontFamily: "JetBrains Mono",
-                            }}
-                            labelStyle={{ color: "#888" }}
-                            formatter={(v) => [`${v.toFixed(3)}%`, "Slippage"]}
-                          />
-                          <Area
-                            type="monotone"
-                            dataKey="slippage"
-                            stroke="#ff2a6d"
-                            fill="url(#slipGrad)"
-                            strokeWidth={2}
-                            name="Slippage %"
-                          />
-                        </AreaChart>
-                      </ResponsiveContainer>
-                    </div>
-
-                    {/* Impermanent Loss */}
-                    <div className="flex-1">
-                      <p className="text-[10px] font-[family-name:var(--font-mono)] text-text-muted uppercase tracking-wider mb-1">
-                        Impermanent Loss
-                      </p>
-                      <ResponsiveContainer width="100%" height={110}>
-                        <AreaChart data={impermanentLossData}>
-                          <defs>
-                            <linearGradient id="ilGrad" x1="0" y1="0" x2="0" y2="1">
-                              <stop offset="0%" stopColor="#7c4dff" stopOpacity={0.35} />
-                              <stop offset="100%" stopColor="#7c4dff" stopOpacity={0} />
-                            </linearGradient>
-                          </defs>
-                          <XAxis
-                            dataKey="volumeLabel"
-                            tick={{ fill: "#555566", fontSize: 9 }}
-                            axisLine={false}
-                            tickLine={false}
-                            interval="preserveStartEnd"
-                          />
-                          <YAxis
-                            tick={{ fill: "#555566", fontSize: 9 }}
-                            axisLine={false}
-                            tickLine={false}
-                            width={35}
-                            tickFormatter={(v) => `${v.toFixed(2)}%`}
-                          />
-                          <Tooltip
-                            contentStyle={{
-                              background: "rgba(13,13,20,0.95)",
-                              border: "1px solid rgba(255,255,255,0.1)",
-                              borderRadius: 8,
-                              fontSize: 11,
-                              fontFamily: "JetBrains Mono",
-                            }}
-                            labelStyle={{ color: "#888" }}
-                            formatter={(v) => [`${v.toFixed(4)}%`, "IL"]}
-                          />
-                          <Area
-                            type="monotone"
-                            dataKey="il_pct"
-                            stroke="#7c4dff"
-                            fill="url(#ilGrad)"
-                            strokeWidth={2}
-                            name="Impermanent Loss %"
-                          />
-                        </AreaChart>
-                      </ResponsiveContainer>
-                    </div>
-                  </div>
-                )}
+          <motion.div initial={{ y: 100, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 100, opacity: 0 }} className="absolute bottom-4 left-88 right-4 z-20">
+            <GlassPanel className="p-4 flex flex-col lg:flex-row gap-4 backdrop-blur-3xl">
+              <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 shrink-0">
+                <MetricCard label="Max Slippage" value={`${(results.max_slippage * 100).toFixed(2)}%`} delta={0} reversed={true} color="text-crisis-red" />
+                <MetricCard label="Total Breaches" value={results.total_breaches || 0} delta={0} reversed={true} color="text-amber-warn" />
+                <MetricCard label="Liquidations" value={results.total_liquidated || 0} delta={0} reversed={true} color="text-crisis-red" />
+                <MetricCard label="Time to Drain" value={`${(results.time_to_drain || 0).toFixed(2)}s`} delta={0} color="text-data-blue" />
+                <MetricCard label="Sim Latency" value={`${(results.layer1_seconds + results.layer2_seconds || 0).toFixed(3)}s`} delta={0} color="text-text-muted" />
               </div>
 
-              {/* Extra metrics row */}
-              <div className="px-4 pb-4 grid grid-cols-2 md:grid-cols-4 gap-3 text-xs font-[family-name:var(--font-mono)]">
-                <div className="p-2 rounded bg-white/[0.03] border border-white/[0.05]">
-                  <span className="block text-[10px] text-text-muted uppercase">Mean Slippage</span>
-                  <span className="block text-white font-bold">{(results.mean_slippage ?? 0).toFixed(3)}%</span>
-                </div>
-                <div className="p-2 rounded bg-white/[0.03] border border-white/[0.05]">
-                  <span className="block text-[10px] text-text-muted uppercase">Total Events</span>
-                  <span className="block text-white font-bold">{results.total_events ?? 0}</span>
-                </div>
-                <div className="p-2 rounded bg-white/[0.03] border border-white/[0.05]">
-                  <span className="block text-[10px] text-text-muted uppercase">Gas Used</span>
-                  <span className="block text-white font-bold">{(results.total_gas ?? 0).toLocaleString()}</span>
-                </div>
-                <div className="p-2 rounded bg-white/[0.03] border border-white/[0.05]">
-                  <span className="block text-[10px] text-text-muted uppercase">Sim Time</span>
-                  <span className="block text-white font-bold">{((results.layer1_seconds ?? 0) + (results.layer2_seconds ?? 0)).toFixed(2)}s</span>
-                </div>
-              </div>
-
-              {/* LLM Attacker Results */}
-              {results.llm_attacker_results && results.llm_attacker_results.length > 0 && (
-                <div className="px-4 pb-4">
-                  <div className="border-t border-border pt-3">
-                    <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-neon-purple uppercase tracking-wider mb-2">
-                      <Bot className="w-3 h-3" />
-                      Agentic AI Attacker Log
-                    </p>
-                    <div className="max-h-32 overflow-auto rounded-lg border border-border bg-void-panel p-2 space-y-1">
-                      {results.llm_attacker_results.map((round, i) => (
-                        <div key={i} className="flex items-start gap-2 text-[11px] font-[family-name:var(--font-mono)]">
-                          <span className="text-neon-purple shrink-0">R{i + 1}</span>
-                          <span className="text-text-secondary">
-                            {round.error
-                              ? <span className="text-amber-warn">{round.error}</span>
-                              : <>
-                                  <span className="text-white font-bold">{round.strategy || round.action || round.type || "Attack"}</span>
-                                  {round.profit != null && <span className="text-stability-green ml-1">{`+$${Number(round.profit).toFixed(2)}`}</span>}
-                                  {round.slippage_pct != null && <span className="text-amber-warn ml-1">{`${Number(round.slippage_pct).toFixed(2)}% slip`}</span>}
-                                  {round.amount != null && <span className="text-text-muted ml-1">{`$${Number(round.amount).toLocaleString()}`}</span>}
-                                  {round.details && <span className="text-text-muted ml-1">— {String(round.details).slice(0, 60)}</span>}
-                                  {!round.strategy && !round.action && !round.type && !round.profit && !round.amount &&
-                                    <span className="text-text-muted ml-1">{JSON.stringify(round).slice(0, 100)}</span>}
-                                </>
-                            }
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Dynamic Credit & Anomaly Scoring (Features 5 & 6) */}
-              {(results.anomalies?.length > 0 || Object.keys(results.credit_scores || {}).length > 0) && (
-                <div className="px-4 pb-4">
-                  <div className="border-t border-border pt-3 grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {/* Anomalies */}
-                    {results.anomalies?.length > 0 && (
-                      <div>
-                        <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-crisis-red uppercase tracking-wider mb-2">
-                          <AlertTriangle className="w-3 h-3" />
-                          Detected Anomalies
-                        </p>
-                        <div className="max-h-32 overflow-auto rounded-lg border border-border bg-void-panel p-2 space-y-1">
-                          {results.anomalies.map((anom, i) => (
-                            <div key={i} className="flex flex-col gap-0.5 text-[10px] font-[family-name:var(--font-mono)] border-b border-white/5 pb-1 mb-1 last:border-0 last:pb-0 last:mb-0">
-                              <span className="text-crisis-red font-bold uppercase">{anom.type || "ANOMALY"}</span>
-                              <span className="text-text-muted truncate">{anom.user}: {JSON.stringify(anom).slice(0, 80)}</span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Credit Scores */}
-                    {(results.credit_scores?.profiles?.length > 0 || Object.keys(results.credit_scores || {}).length > 0) && (
-                      <div>
-                        <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-stability-green uppercase tracking-wider mb-2">
-                          <TrendingDown className="w-3 h-3" />
-                          Dynamic Credit Scores
-                          {results.credit_scores?.avg_score != null && (
-                            <span className="text-text-muted ml-auto">avg: {Math.round(results.credit_scores.avg_score)}</span>
-                          )}
-                        </p>
-                        <div className="max-h-32 overflow-auto rounded-lg border border-border bg-void-panel p-2 space-y-1">
-                          {(results.credit_scores?.profiles || Object.entries(results.credit_scores || {}).filter(([k]) => k !== "profiles" && k !== "tiers" && k !== "total_participants" && k !== "avg_score" && k !== "min_score" && k !== "max_score").map(([addr, s]) => ({ address: addr, score: typeof s === "object" ? s?.score ?? 0 : Number(s), tier: typeof s === "object" ? s?.tier ?? "?" : "?" }))).map((profile, i) => {
-                            const numScore = typeof profile === "object" ? (profile?.score ?? profile?.value ?? 0) : Number(profile);
-                            const address = profile?.address || `User ${i + 1}`;
-                            const tier = profile?.tier || "";
-                            return (
-                              <div key={i} className="flex justify-between items-center text-[10px] font-[family-name:var(--font-mono)] border-b border-white/5 pb-1 mb-1 last:border-0 last:pb-0 last:mb-0">
-                                <span className="text-text-secondary truncate pr-2 max-w-[160px]" title={address}>{address}</span>
-                                {tier && <span className="text-text-muted px-1">{tier}</span>}
-                                <span className={cn(
-                                  "font-bold",
-                                  numScore < 300 ? "text-crisis-red" : numScore > 700 ? "text-stability-green" : "text-amber-warn"
-                                )}>{Math.round(numScore)}</span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Interest Rate Snapshots */}
-                    {results.interest_snapshots?.length > 0 && (
-                      <div>
-                        <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-data-blue uppercase tracking-wider mb-2">
-                          <TrendingDown className="w-3 h-3" />
-                          Interest Rate Snapshots
-                        </p>
-                        <div className="max-h-32 overflow-auto rounded-lg border border-border bg-void-panel p-2 space-y-1">
-                          {results.interest_snapshots.map((snap, i) => (
-                            <div key={i} className="flex justify-between items-center text-[10px] font-[family-name:var(--font-mono)] border-b border-white/5 pb-1 mb-1 last:border-0 last:pb-0 last:mb-0">
-                              <span className="text-text-secondary">{snap.protocol || snap.asset || snap.user || `Step ${i + 1}`}</span>
-                              <span className="text-data-blue font-bold">{(Number(snap.rate || snap.interest_rate || 0) * 100).toFixed(2)}%</span>
-                              {snap.utilization != null && (
-                                <span className="text-text-muted">{(Number(snap.utilization) * 100).toFixed(1)}% util</span>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* New Simulation Features Summary */}
-                    {(results.contagion_cascades > 0 || results.jit_events > 0 || results.mev_share_rebates > 0) && (
-                      <div>
-                        <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-neon-purple uppercase tracking-wider mb-2">
-                          <Bot className="w-3 h-3" />
-                          Advanced Simulation Metrics
-                        </p>
-                        <div className="grid grid-cols-3 gap-2">
-                          {results.contagion_cascades > 0 && (
-                            <div className="rounded-lg border border-border bg-void-panel p-2 text-center">
-                              <div className="text-crisis-red font-bold text-xs">{results.contagion_cascades}</div>
-                              <div className="text-[9px] text-text-muted">Contagion Cascades</div>
-                            </div>
-                          )}
-                          {results.jit_events > 0 && (
-                            <div className="rounded-lg border border-border bg-void-panel p-2 text-center">
-                              <div className="text-stability-green font-bold text-xs">{results.jit_events}</div>
-                              <div className="text-[9px] text-text-muted">JIT Events</div>
-                            </div>
-                          )}
-                          {results.mev_share_rebates > 0 && (
-                            <div className="rounded-lg border border-border bg-void-panel p-2 text-center">
-                              <div className="text-amber-warn font-bold text-xs">${results.mev_share_rebates.toFixed(2)}</div>
-                              <div className="text-[9px] text-text-muted">MEV-Share Rebates</div>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                  </div>
+              {slippageCurveData.length > 0 && (
+                <div className="flex-1 h-24">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={slippageCurveData}>
+                      <defs>
+                        <linearGradient id="resGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#ff2a6d" stopOpacity={0.3} /><stop offset="100%" stopColor="#ff2a6d" stopOpacity={0} /></linearGradient>
+                      </defs>
+                      <Area type="monotone" dataKey="slip" stroke="#ff2a6d" fill="url(#resGrad)" strokeWidth={2} />
+                      <Tooltip contentStyle={{ background: "#0d0d14", border: "1px solid #333", fontSize: "10px" }} />
+                    </AreaChart>
+                  </ResponsiveContainer>
                 </div>
               )}
             </GlassPanel>
@@ -989,90 +439,24 @@ export default function Simulation() {
         )}
       </AnimatePresence>
 
-      {/* Top-right info badge + Inspector */}
-      <div className="absolute top-20 right-4 z-20 flex flex-col gap-2 items-end pointer-events-none">
-        <div className="pointer-events-auto flex flex-col gap-2 items-end">
-          <GlassPanel className="!p-3 flex items-center gap-3">
-            <div className="flex items-center gap-1.5">
-              <span className="relative flex h-2 w-2">
-                <span className="animate-ping absolute h-full w-full rounded-full bg-stability-green opacity-75" />
-                <span className="relative rounded-full h-2 w-2 bg-stability-green" />
-              </span>
-              <span className="text-[10px] font-[family-name:var(--font-mono)] text-text-muted uppercase tracking-wider">
-                {topology
-                  ? `${topology.nodes?.length ?? 0} protocols \u00b7 ${topology.edges?.length ?? 0} edges`
-                  : "Loading..."}
-              </span>
-            </div>
-          </GlassPanel>
-
-          {/* Node Inspector */}
-          <AnimatePresence>
-            {selectedNode && (
-              <motion.div
-                initial={{ opacity: 0, x: 20 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: 20 }}
-                className="w-72"
-              >
-                <GlassPanel className="p-4 bg-void-panel border-white/10 backdrop-blur-2xl shadow-2xl relative overflow-hidden">
-                  <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-stability-green to-data-blue opacity-50" />
-                  <div className="flex justify-between items-start mb-3">
-                    <div>
-                      <h3 className="text-sm font-bold text-white font-[family-name:var(--font-mono)]">
-                        {selectedNode.name?.length > 25 ? selectedNode.name.slice(0, 25) + "..." : selectedNode.name}
-                      </h3>
-                      <span className="text-[10px] uppercase tracking-wider text-text-muted bg-white/5 px-1.5 py-0.5 rounded mt-1 inline-block">
-                        {selectedNode.category || "Unknown"}
-                      </span>
-                    </div>
-                    <button
-                      onClick={() => setSelectedNode(null)}
-                      className="text-text-muted hover:text-white transition-colors"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3 text-xs mb-3">
-                    <div className="p-2 rounded bg-white/[0.03] border border-white/[0.05]">
-                      <span className="block text-[10px] text-text-muted uppercase">Tier</span>
-                      <span className="block font-mono text-white font-bold">{selectedNode.tier || "N/A"}</span>
-                    </div>
-                    <div className="p-2 rounded bg-white/[0.03] border border-white/[0.05]">
-                      <span className="block text-[10px] text-text-muted uppercase">Risk Score</span>
-                      <span className={cn(
-                        "block font-mono font-bold",
-                        (selectedNode.risk_score ?? 0) > 0.6 ? "text-crisis-red"
-                          : (selectedNode.risk_score ?? 0) > 0.3 ? "text-amber-warn"
-                            : "text-stability-green"
-                      )}>
-                        {((selectedNode.risk_score ?? 0) * 100).toFixed(1)}%
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="border-t border-white/10 pt-3">
-                    <div className="flex justify-between items-center">
-                      <span className="text-[10px] text-text-muted uppercase tracking-wider">GNN Liquidation Risk</span>
-                      <span className={cn(
-                        "text-xs font-bold px-2 py-0.5 rounded border",
-                        (selectedNode.gnn_risk_score ?? 0) >= 0.8
-                          ? "bg-crisis-red/20 text-crisis-red border-crisis-red/30"
-                          : (selectedNode.gnn_risk_score ?? 0) >= 0.4
-                            ? "bg-amber-warn/20 text-amber-warn border-amber-warn/30"
-                            : "bg-stability-green/20 text-stability-green border-stability-green/30"
-                      )}>
-                        {((selectedNode.gnn_risk_score ?? 0) * 100).toFixed(1)}%
-                      </span>
-                    </div>
-                  </div>
-                </GlassPanel>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-      </div>
+      {/* Inspector */}
+      <AnimatePresence>
+        {selectedNode && (
+          <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} className="absolute top-20 right-4 w-72 z-30">
+            <GlassPanel className="p-4 relative">
+              <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-stability-green to-data-blue" />
+              <div className="flex justify-between items-start mb-3">
+                <div><h3 className="text-sm font-bold text-white font-mono">{selectedNode.name}</h3><span className="text-[10px] text-text-muted uppercase bg-white/5 px-1.5 py-0.5 rounded">{selectedNode.category}</span></div>
+                <button onClick={() => setSelectedNode(null)} className="text-text-muted hover:text-white"><X className="w-4 h-4" /></button>
+              </div>
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <div className="p-2 rounded bg-white/[0.03] border border-white/[0.05]"><span className="block text-[10px] text-text-muted uppercase">Risk Score</span><span className={cn("block font-mono font-bold", selectedNode.risk_score > 0.6 ? "text-crisis-red" : "text-stability-green")}>{(selectedNode.risk_score * 100).toFixed(1)}%</span></div>
+                <div className="p-2 rounded bg-white/[0.03] border border-white/[0.05]"><span className="block text-[10px] text-text-muted uppercase">Reliability</span><span className="block font-mono text-white">{(100 - selectedNode.risk_score * 100).toFixed(1)}%</span></div>
+              </div>
+            </GlassPanel>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

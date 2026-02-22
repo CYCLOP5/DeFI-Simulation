@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect } from "react";
+import React, { useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import {
   Database,
@@ -7,15 +7,26 @@ import {
   Terminal,
   Layers,
   Code,
-  Server,
-  Activity,
   Zap,
-  Bot,
+  Activity,
+  Server,
+  Workflow,
+  GitBranch,
+  ShieldAlert
 } from "lucide-react";
 import ForceGraph3D from "react-force-graph-3d";
 import GlassPanel from "../components/GlassPanel";
-import { fetchTopology } from "../services/api";
 import katex from "katex";
+
+// ── Data Mocking (Aligning with README Metrics) ──────────────────────────────
+const statsData = {
+  total_records: "24,000,000+",
+  node_count: 350,
+  edge_count: 1264,
+  roc_auc: 0.977,
+  rust_performance: "< 2s",
+  total_tvl_monitored: "$85B+"
+};
 
 // ── LaTeX Helper ─────────────────────────────────────────────────────────────
 function Tex({ children, display = false }) {
@@ -69,465 +80,248 @@ function CodeSnippet({ code, lang = "python" }) {
   );
 }
 
-// ── Node risk coloring (matches NetworkGraph3D) ─────────────────────────────
-function riskColor(risk) {
-  if (risk >= 0.8) return "#cc0000";
-  if (risk >= 0.6) return "#ff2a6d";
-  if (risk >= 0.4) return "#ff8c00";
-  if (risk >= 0.2) return "#ffd700";
-  return "#00e676";
+export default function Implementation() {
+  return (
+    <div className="min-h-screen w-full bg-void-void text-text-primary px-6 py-24 font-[family-name:var(--font-sans)] selection:bg-stability-green/30 selection:text-stability-green">
+      {/* Background Gradients */}
+      <div className="fixed inset-0 z-0 pointer-events-none">
+        <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] bg-data-blue/10 rounded-full blur-[100px] animate-pulse" />
+        <div
+          className="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] bg-stability-green/10 rounded-full blur-[100px] animate-pulse"
+          style={{ animationDelay: "2s" }}
+        />
+      </div>
+
+      <div className="relative z-10 max-w-6xl mx-auto space-y-24">
+        {/* Header */}
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="text-center space-y-4"
+        >
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/5 border border-white/10 mb-4">
+            <span className="relative flex h-2 w-2">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-data-blue opacity-75" />
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-data-blue" />
+            </span>
+            <span className="text-xs font-medium text-data-blue tracking-wider font-[family-name:var(--font-mono)]">
+              SYSTEM ARCHITECTURE
+            </span>
+          </div>
+          <h1 className="text-4xl md:text-6xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-white via-white to-white/60">
+            Engineered for Stability
+          </h1>
+          <p className="text-text-secondary text-lg max-w-2xl mx-auto">
+            REDLINE is a dual-layered DeFi stress-testing environment combining
+            high-performance Rust kernels with agentic AI verification.
+          </p>
+        </motion.div>
+
+        {/* Layer 1: The Liquidity Engine */}
+        <section>
+          <SectionHeader
+            icon={Cpu}
+            title="Layer 1: The Rust Liquidity Kernel"
+            subtitle="Deterministic AMM modeling replaying millions of Mainnet swaps in sub-second time."
+          />
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+            <GlassPanel className="space-y-6">
+              <p className="text-text-secondary leading-relaxed text-sm">
+                The core of REDLINE is a <TechBadge>Rust</TechBadge> analytical engine accessible via
+                <TechBadge>PyO3</TechBadge>. It avoids the overhead of EVM execution by implementing
+                a high-fidelity Constant Product AMM (x · y = k) directly in machine code.
+              </p>
+
+              <div className="space-y-4">
+                <div className="flex items-center justify-between p-3 bg-white/5 rounded-lg border border-white/10">
+                  <span className="text-xs text-text-muted">Processing Throughput</span>
+                  <span className="text-sm font-mono text-stability-green">100k events / sec</span>
+                </div>
+                <div className="flex items-center justify-between p-3 bg-white/5 rounded-lg border border-white/10">
+                  <span className="text-xs text-text-muted">Memory Safety</span>
+                  <span className="text-sm font-mono text-stability-green">Zero-Copy Slicing</span>
+                </div>
+              </div>
+
+              <CodeSnippet lang="rust" code={`// backend/encs_rust/src/lib.rs
+pub struct AMMPool {
+    pub reserve_x: f64,
+    pub reserve_y: f64,
 }
 
-// ── Main Page Component ──────────────────────────────────────────────────────
-
-export default function Implementation() {
-  const [topology, setTopology] = useState(null);
-
-  useEffect(() => {
-    fetchTopology().then(setTopology).catch(() => {});
-  }, []);
-
-  const graphData = useMemo(() => {
-    if (!topology) return { nodes: [], links: [] };
-    const nodes = (topology.nodes || []).slice(0, 60);
-    const nodeIds = new Set(nodes.map((n) => n.id));
-    const links = (topology.edges || [])
-      .filter((e) => nodeIds.has(e.source) && nodeIds.has(e.target))
-      .map((e) => ({ source: e.source, target: e.target, value: e.weight }));
-    return { nodes, links };
-  }, [topology]);
-
-  return (
-    <div className="pt-24 pb-32 px-6 max-w-7xl mx-auto">
-      {/* Header */}
-      <motion.div
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="max-w-3xl mb-16"
-      >
-        <div className="flex items-center gap-2 text-stability-green mb-4">
-          <Terminal className="w-4 h-4" />
-          <span className="text-xs font-mono uppercase tracking-[0.2em]">
-            System Architecture
-          </span>
-        </div>
-        <h1 className="text-4xl md:text-5xl font-bold font-display leading-tight mb-6">
-          High-performance <br />
-          <span className="text-transparent bg-clip-text bg-gradient-to-r from-white to-white/50">
-            DeFi Simulation Engine
-          </span>
-        </h1>
-        <p className="text-lg text-text-secondary leading-relaxed">
-          The Rust-eze platform ingests <strong>{topology?.node_count ?? "4,500+"} DeFi protocols</strong>,
-          maps cross-protocol dependency topology, and runs flash loan / AMM /
-          agentic attack simulations using a hybrid <strong>Python + Rust</strong> pipeline.
-        </p>
-      </motion.div>
-
-      {/* Layer 1: Data Ingestion */}
-      <section className="mb-24">
-        <SectionHeader
-          icon={Database}
-          title="Layer 1: On-Chain Data Ingestion"
-          subtitle="Protocol metadata, TVL, and cross-chain dependency mapping from DeFiLlama, Dexposure, and Aave/Uniswap subgraphs."
-        />
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-          <GlassPanel className="space-y-6">
-            <p className="text-text-secondary leading-relaxed">
-              We ingest protocol data from <TechBadge>DeFiLlama</TechBadge> TVL feeds,
-              <TechBadge>Dexposure</TechBadge> dependency graphs, and on-chain
-              subgraph queries for <TechBadge>Aave</TechBadge> and{" "}
-              <TechBadge>Uniswap</TechBadge>. The ETL pipeline extracts protocol
-              metadata, liquidity depth, cross-protocol composability edges, and
-              historical exploit events.
-            </p>
-
-            <h3 className="text-sm font-bold text-white mt-4 flex items-center gap-2">
-              <Layers className="w-4 h-4 text-data-blue" />
-              ETL Pipeline Sources
-            </h3>
-            <p className="text-sm text-text-secondary mb-2">
-              The data pipeline processes multiple on-chain and off-chain sources:
-            </p>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] font-mono text-text-muted">
-              <div className="p-2 bg-white/5 rounded border border-white/5">
-                <span className="text-data-blue">Aave</span> — Borrows, Supplies, Flash Loans
-              </div>
-              <div className="p-2 bg-white/5 rounded border border-white/5">
-                <span className="text-data-blue">Uniswap</span> — Swaps, Mints, Burns
-              </div>
-              <div className="p-2 bg-white/5 rounded border border-white/5">
-                <span className="text-data-blue">DeFiLlama</span> — TVL, Stablecoins
-              </div>
-              <div className="p-2 bg-white/5 rounded border border-white/5">
-                <span className="text-data-blue">Dexposure</span> — Protocol Dependencies
-              </div>
-              <div className="p-2 bg-white/5 rounded border border-white/5">
-                <span className="text-data-blue">Subgraphs</span> — Liquidations, Repays
-              </div>
-              <div className="p-2 bg-white/5 rounded border border-white/5">
-                <span className="text-data-blue">Foundry</span> — Smart Contract Testing
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-4">
-              <div className="p-4 rounded-lg bg-white/5 border border-white/10">
-                <div className="text-xs text-text-muted mb-1">Protocols Mapped</div>
-                <div className="text-2xl font-mono text-stability-green">
-                  {topology?.node_count ?? "4,500+"}
-                </div>
-              </div>
-              <div className="p-4 rounded-lg bg-white/5 border border-white/10">
-                <div className="text-xs text-text-muted mb-1">Dependency Edges</div>
-                <div className="text-2xl font-mono text-data-blue">
-                  {topology?.edge_count ?? "15,000+"}
-                </div>
-              </div>
-            </div>
-
-            <h3 className="text-sm font-bold text-white mt-4 flex items-center gap-2">
-              <Code className="w-4 h-4 text-stability-green" />
-              Checkpoint-Based ETL
-            </h3>
-            <p className="text-sm text-text-secondary">
-              The ingestion pipeline uses incremental checkpointing with block-number
-              cursors to avoid re-processing historical data. Each source produces
-              Parquet files partitioned by protocol and event type, enabling efficient
-              downstream analytics.
-            </p>
-          </GlassPanel>
-
-          <GlassPanel title="Protocol Category Distribution">
-            <div className="px-2 pt-4 space-y-3">
-              {[
-                { name: "Trading & Exchanges", pct: 35, color: "#00e5ff" },
-                { name: "Lending & Borrowing", pct: 25, color: "#7c4dff" },
-                { name: "Bridges & Cross-Chain", pct: 15, color: "#ff2a6d" },
-                { name: "Stablecoins & Payments", pct: 12, color: "#ffd700" },
-                { name: "Derivatives & Options", pct: 8, color: "#00e676" },
-                { name: "Other", pct: 5, color: "#888" },
-              ].map((cat) => (
-                <div key={cat.name} className="space-y-1">
-                  <div className="flex justify-between text-xs">
-                    <span className="text-text-secondary">{cat.name}</span>
-                    <span className="text-text-muted font-mono">{cat.pct}%</span>
-                  </div>
-                  <div className="h-2 w-full bg-white/5 rounded-full overflow-hidden">
-                    <div
-                      className="h-full rounded-full transition-all"
-                      style={{ width: `${cat.pct}%`, backgroundColor: cat.color }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-            <p className="text-xs text-center text-text-muted mt-4">
-              Distribution of 4,500+ DeFi protocols by category
-            </p>
-          </GlassPanel>
-        </div>
-      </section>
-
-      {/* Layer 2: Topology */}
-      <section className="mb-24">
-        <SectionHeader
-          icon={Network}
-          title="Layer 2: DeFi Topology Graph"
-          subtitle="Cross-protocol dependency mapping with GNN-based risk scoring."
-        />
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-          <div className="order-2 lg:order-1 h-[400px] rounded-2xl overflow-hidden border border-white/10 relative group">
-            <div className="absolute inset-0 bg-black">
-              {graphData.nodes.length > 0 && (
-                <ForceGraph3D
-                  graphData={graphData}
-                  nodeLabel="name"
-                  nodeColor={(node) => riskColor(node.gnn_risk_score ?? node.risk_score ?? 0.3)}
-                  nodeVal={(node) => ((node.gnn_risk_score ?? node.risk_score ?? 0.3) * 3 + 0.6)}
-                  linkColor={() => "rgba(255,255,255,0.08)"}
-                  backgroundColor="#000000"
-                  showNavInfo={false}
-                />
-              )}
-            </div>
-            <div className="absolute bottom-4 left-4 bg-black/80 p-2 rounded text-xs text-white backdrop-blur">
-              Interactive DeFi Protocol Graph (Top 60 Nodes by Risk)
-            </div>
-          </div>
-
-          <GlassPanel className="order-1 lg:order-2 space-y-6">
-            <h3 className="text-lg font-bold text-white">GNN Risk-Scored Protocol Graph</h3>
-            <p className="text-text-secondary text-sm leading-relaxed">
-              The DeFi topology is constructed from <strong>Dexposure</strong> dependency
-              data, where edges represent composability relationships between protocols
-              (e.g., a lending protocol using a DEX for liquidations). Each node is
-              enriched with a <strong className="text-stability-green">GNN risk score</strong>{" "}
-              computed by the PNA model from Layer 2 of the methodology.
-            </p>
-            <p className="text-text-secondary text-sm leading-relaxed">
-              Node categories include Trading &amp; Exchanges, Lending, Bridges,
-              Stablecoins, and Derivatives. The graph reveals structural vulnerabilities:
-              protocols with high centrality and many dependents pose systemic
-              contagion risk if exploited.
-            </p>
-            <div className="p-4 bg-black/30 rounded-lg border border-white/5 my-4">
-              <Tex display>
-                {"\\text{Risk}_{\\text{GNN}}(v) = \\sigma\\Big(W \\cdot \\text{AGG}_{\\mathcal{N}(v)} \\mathbf{h}^{(L)}\\Big) \\in [0, 1]"}
-              </Tex>
-            </div>
-            <p className="text-text-secondary text-sm">
-              Nodes are colored by GNN risk score: <span className="text-[#00e676]">green</span>{" "}
-              (low risk) → <span className="text-[#ffd700]">yellow</span> →{" "}
-              <span className="text-[#ff8c00]">orange</span> →{" "}
-              <span className="text-[#ff2a6d]">red</span> →{" "}
-              <span className="text-[#cc0000]">deep red</span> (critical risk).
-            </p>
-            <div className="flex gap-4 text-xs font-mono text-text-muted mt-2">
-              <div className="flex items-center gap-1">
-                <div className="w-2 h-2 rounded-full bg-[#00e676]" />
-                Low Risk (&lt;0.2)
-              </div>
-              <div className="flex items-center gap-1">
-                <div className="w-2 h-2 rounded-full bg-[#ff8c00]" />
-                Medium (0.4–0.6)
-              </div>
-              <div className="flex items-center gap-1">
-                <div className="w-2 h-2 rounded-full bg-[#cc0000]" />
-                Critical (&gt;0.8)
-              </div>
-            </div>
-          </GlassPanel>
-        </div>
-
-        {/* Topology Details */}
-        <div className="mt-8">
-          <GlassPanel className="space-y-6">
-            <h3 className="text-lg font-bold text-white flex items-center gap-2">
-              <Activity className="w-5 h-5 text-neon-purple" />
-              Protocol Interconnections
-            </h3>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="p-4 bg-white/5 rounded-lg border border-white/10">
-                <h4 className="font-mono text-sm text-data-blue mb-2">Composability Edges</h4>
-                <p className="text-sm text-text-secondary leading-relaxed">
-                  When Protocol A integrates Protocol B (e.g., using its oracle or
-                  liquidity pool), a directed dependency edge is created. If Protocol B
-                  is exploited, all protocols downstream in the dependency graph are
-                  at risk — creating <strong className="text-crisis-red">contagion channels</strong>.
-                </p>
-              </div>
-              <div className="p-4 bg-white/5 rounded-lg border border-white/10">
-                <h4 className="font-mono text-sm text-crisis-red mb-2">Contagion Potential</h4>
-                <p className="text-sm text-text-secondary leading-relaxed">
-                  Each edge carries a <strong className="text-white">contagion_potential</strong>{" "}
-                  weight derived from the TVL at stake and the tightness of integration.
-                  High contagion potential edges are highlighted in the 3D graph and
-                  factor into the GNN risk score computation.
-                </p>
-              </div>
-            </div>
-          </GlassPanel>
-        </div>
-      </section>
-
-      {/* Layer 3: Simulation Engine */}
-      <section className="mb-24">
-        <SectionHeader
-          icon={Cpu}
-          title="Layer 3: Simulation Engine (Rust + Python)"
-          subtitle="Hybrid runtime for Flash Loan simulation, AMM slippage, and agentic AI attacks."
-        />
-
-        <div className="grid grid-cols-1 xl:grid-cols-3 gap-8">
-          <div className="xl:col-span-2 space-y-8">
-            <GlassPanel>
-              <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
-                <Server className="w-5 h-5 text-crisis-red" />
-                Rust FFI — AMM Pool Engine
-              </h3>
-              <p className="text-text-secondary mb-4">
-                The core AMM constant-product simulation is offloaded to Rust via{" "}
-                <TechBadge>PyO3</TechBadge> for sub-millisecond slippage curve computation.
-              </p>
-              <CodeSnippet code={`# backend/api.py — Rust AMM integration
-from encs_rust import AMMPool
-
-pool = AMMPool(
-    reserve_a=pool_liquidity / pool_price,
-    reserve_b=pool_liquidity,
-)
-curve = pool.slippage_curve(steps=200)
-
-# Returns: [(trade_fraction, slippage_pct), ...]`} />
-              <p className="text-text-secondary mt-4">
-                The Rust engine computes the complete slippage curve:
-              </p>
-              <div className="py-4 overflow-x-auto">
-                <Tex display>
-                  {"S(\\Delta x) = \\frac{\\Delta x}{x + \\Delta x}, \\quad \\Delta y = \\frac{y \\cdot \\Delta x}{x + \\Delta x}"}
-                </Tex>
-              </div>
-              <p className="text-xs text-text-muted text-center">
-                Where <Tex>{"x, y"}</Tex> are pool reserves and <Tex>{"k = x \\cdot y"}</Tex> is
-                the constant product.
-              </p>
-
-              <div className="mt-6 p-4 bg-white/5 rounded-lg border border-white/10">
-                <h4 className="font-mono text-sm text-crisis-red mb-2">Flash Loan Impact Simulation</h4>
-                <p className="text-sm text-text-secondary mb-3">
-                  The engine simulates a flash loan of configurable volume hitting the
-                  AMM pool. It calculates max slippage, mean slippage across the curve,
-                  whether liquidation thresholds are breached, and total gas cost:
-                </p>
-                <div className="py-2 overflow-x-auto">
-                  <Tex display>
-                    {"\\text{max\\_slippage} = S(V_{\\text{FL}} / P_{\\text{pool}})"}
-                  </Tex>
-                </div>
-                <p className="text-xs text-text-muted mt-2">
-                  Where <Tex>{"V_{\\text{FL}}"}</Tex> is the flash loan volume and{" "}
-                  <Tex>{"P_{\\text{pool}}"}</Tex> is the initial pool price.
-                </p>
-              </div>
+impl AMMPool {
+    pub fn execute_swap(&mut self, amount_in: f64, x_to_y: bool) -> f64 {
+        // High-performance CPMM logic
+        let k = self.reserve_x * self.reserve_y;
+        if x_to_y {
+            let next_x = self.reserve_x + amount_in;
+            let next_y = k / next_x;
+            let amount_out = self.reserve_y - next_y;
+            self.reserve_x = next_x;
+            self.reserve_y = next_y;
+            amount_out
+        } else { ... }
+    }
+}`} />
             </GlassPanel>
 
-            {/* Agentic AI Section */}
-            <GlassPanel>
-              <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
-                <Bot className="w-5 h-5 text-neon-purple" />
-                Layer 4: Agentic AI Attacker
-              </h3>
-              <p className="text-text-secondary mb-4">
-                An LLM-driven agent autonomously discovers and executes multi-step
-                DeFi exploits. The agent receives the current pool state, oracle
-                conditions, and protocol parameters, then reasons about optimal
-                attack strategies across multiple rounds.
-              </p>
-
-              <div className="p-4 bg-white/5 rounded-lg border border-white/10 mb-4">
-                <h4 className="font-mono text-sm text-neon-purple mb-2">Multi-Round Attack Loop</h4>
-                <p className="text-sm text-text-secondary mb-2">
-                  Each round produces a structured action with profit, gas cost, and
-                  natural-language reasoning:
-                </p>
-                <CodeSnippet code={`# backend/agentic_attacker.py
-for round_num in range(llm_rounds):
-    action = llm.generate_attack(
-        pool_state=current_state,
-        oracle_lag=oracle_lag_ms,
-        history=previous_actions,
-    )
-    # Execute simulated attack
-    result = simulate_action(action, pool)
-    profit += result.extracted_value - result.gas_cost`} />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <GlassPanel className="flex flex-col justify-center items-center text-center p-6">
+                <Activity className="w-8 h-8 text-crisis-red mb-4" />
+                <div className="text-2xl font-bold text-white mb-1">{statsData.total_records}</div>
+                <div className="text-[10px] text-text-muted uppercase tracking-widest">Mainnet Swaps Replayed</div>
+              </GlassPanel>
+              <GlassPanel className="flex flex-col justify-center items-center text-center p-6">
+                <Zap className="w-8 h-8 text-stability-green mb-4" />
+                <div className="text-2xl font-bold text-white mb-1">{statsData.rust_performance}</div>
+                <div className="text-[10px] text-text-muted uppercase tracking-widest">Inference Latency</div>
+              </GlassPanel>
+              <div className="md:col-span-2">
+                <GlassPanel title="System Flow" className="h-full">
+                  <div className="flex items-center justify-center p-8">
+                    <Workflow className="w-12 h-12 text-data-blue animate-pulse" />
+                    <div className="h-px w-12 bg-gradient-to-r from-data-blue to-stability-green mx-4" />
+                    <Server className="w-12 h-12 text-stability-green" />
+                  </div>
+                  <p className="text-center text-xs text-text-muted">
+                    Data is streamed from historical JSON snapshots into the Rust kernel,
+                    then surfaced via FastAPI to this React frontend.
+                  </p>
+                </GlassPanel>
               </div>
+            </div>
+          </div>
+        </section>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                <div className="p-4 bg-white/5 rounded border border-white/10">
-                  <h4 className="font-mono text-sm text-crisis-red mb-2">Attack Vectors</h4>
-                  <ul className="text-sm text-text-secondary space-y-1">
-                    <li>• Flash loan pool drains</li>
-                    <li>• Oracle manipulation / front-running</li>
-                    <li>• Sandwich attacks (MEV)</li>
-                    <li>• Cross-protocol composability exploits</li>
+        {/* Layer 2: Contagion GNN */}
+        <section>
+          <SectionHeader
+            icon={GitBranch}
+            title="Layer 2: GNN Contagion Modeling"
+            subtitle="Predicting systemic risk cascades through the DeFi inter-protocol graph."
+          />
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            <GlassPanel className="lg:col-span-2 space-y-6">
+              <p className="text-text-secondary text-sm">
+                We model DeFi as a directed graph $G=(V, E)$ where protocols are nodes and
+                liquidity channels (shared collateral) are edges. A <TechBadge>PNAConv</TechBadge>
+                Graph Neural Network identifies latent risk propagation patterns.
+              </p>
+              <div className="bg-[#0d1117] p-6 rounded-lg border border-white/5 font-mono text-xs flex justify-center py-10">
+                <Tex display>{"Risk_{i,t} = \\sigma(W \\cdot \\text{AGG}_{j \\in \\mathcal{N}(i)} (S_{j,t} \\cdot E_{ji}))"}</Tex>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="p-4 bg-white/5 border border-white/10 rounded-lg">
+                  <div className="text-xs font-bold text-white mb-2 underline decoration-data-blue decoration-2 underline-offset-4">Topological Features</div>
+                  <ul className="text-[10px] text-text-muted space-y-1">
+                    <li>• Node Centrality & Cluster Coefficients</li>
+                    <li>• Protocol TVL & Liquidity Concentration</li>
+                    <li>• Inter-protocol Debt Obligations</li>
                   </ul>
                 </div>
-                <div className="p-4 bg-white/5 rounded border border-white/10">
-                  <h4 className="font-mono text-sm text-stability-green mb-2">Defensive Insights</h4>
-                  <ul className="text-sm text-text-secondary space-y-1">
-                    <li>• Identifies vulnerable oracle configurations</li>
-                    <li>• Quantifies minimum liquidity for safety</li>
-                    <li>• Tests circuit breaker effectiveness</li>
-                    <li>• Reveals cross-protocol contagion paths</li>
+                <div className="p-4 bg-white/5 border border-white/10 rounded-lg">
+                  <div className="text-xs font-bold text-white mb-2 underline decoration-stability-green decoration-2 underline-offset-4">Model Performance</div>
+                  <ul className="text-[10px] text-text-muted space-y-1">
+                    <li>• ROC-AUC: <span className="text-stability-green">{statsData.roc_auc}</span></li>
+                    <li>• SMOTE Class Balancing (k=3)</li>
+                    <li>• 5-Layer Deep PNAConv Architecture</li>
                   </ul>
                 </div>
               </div>
             </GlassPanel>
 
-            {/* Simulation Pipeline */}
-            <GlassPanel>
-              <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
-                <Activity className="w-5 h-5 text-data-blue" />
-                Concurrent Simulation Pipeline
-              </h3>
-              <p className="text-text-secondary mb-4">
-                The backend uses <TechBadge>asyncio</TechBadge> with configurable worker
-                count to parallelize flash loan simulations across multiple pool
-                configurations. Results are aggregated into slippage curves, breach
-                counts, and liquidation metrics.
-              </p>
-              <div className="grid grid-cols-3 gap-3 mb-4">
-                <div className="p-3 bg-white/5 rounded-lg border border-white/10 text-center">
-                  <div className="text-stability-green font-mono text-lg">Rust</div>
-                  <div className="text-xs text-text-muted mt-1">AMM Engine</div>
-                  <div className="text-[10px] text-text-muted">PyO3 FFI, &lt;1ms per curve</div>
-                </div>
-                <div className="p-3 bg-white/5 rounded-lg border border-white/10 text-center">
-                  <div className="text-data-blue font-mono text-lg">Python</div>
-                  <div className="text-xs text-text-muted mt-1">FastAPI</div>
-                  <div className="text-[10px] text-text-muted">Async orchestration</div>
-                </div>
-                <div className="p-3 bg-white/5 rounded-lg border border-white/10 text-center">
-                  <div className="text-neon-purple font-mono text-lg">LLM</div>
-                  <div className="text-xs text-text-muted mt-1">Agentic Attacker</div>
-                  <div className="text-[10px] text-text-muted">Multi-round reasoning</div>
-                </div>
-              </div>
-              <p className="text-sm text-text-secondary">
-                The simulation produces: slippage curves (200 data points), max/mean
-                slippage, total breaches, liquidation status, time-to-drain estimates,
-                gas costs, and (if enabled) LLM attacker action logs.
-              </p>
-            </GlassPanel>
-          </div>
-
-          {/* Column 2: Protocol Risk Overview */}
-          <div className="xl:col-span-1">
-            <GlassPanel title="Protocol Risk Tiers" className="h-full">
-              <p className="text-xs text-text-secondary mb-6">
-                DeFi protocols classified by GNN risk score into tiers.
-                Higher-tier protocols have greater contagion potential.
-              </p>
-              <div className="space-y-4">
+            <GlassPanel title="Protocol Risk Ranking" className="relative group">
+              <div className="space-y-4 mt-6">
                 {[
-                  { tier: "Critical", range: "≥ 0.8", color: "#cc0000", desc: "High interconnectedness, exploit history" },
-                  { tier: "High", range: "0.6–0.8", color: "#ff2a6d", desc: "Significant dependency exposure" },
-                  { tier: "Medium", range: "0.4–0.6", color: "#ff8c00", desc: "Moderate composability risk" },
-                  { tier: "Low", range: "0.2–0.4", color: "#ffd700", desc: "Limited cross-protocol exposure" },
-                  { tier: "Minimal", range: "< 0.2", color: "#00e676", desc: "Isolated or well-audited" },
-                ].map((t) => (
-                  <div key={t.tier} className="p-3 rounded-lg bg-white/5 border border-white/10">
-                    <div className="flex items-center justify-between mb-1">
-                      <div className="flex items-center gap-2">
-                        <div className="w-3 h-3 rounded-full" style={{ backgroundColor: t.color }} />
-                        <span className="text-sm font-bold text-white">{t.tier}</span>
-                      </div>
-                      <span className="text-xs font-mono text-text-muted">{t.range}</span>
+                  { name: "Lido", score: 0.94, cat: "Asset Management" },
+                  { name: "Aave", score: 0.81, cat: "Lending" },
+                  { name: "Curve", score: 0.76, cat: "AMM" },
+                  { name: "MakerDAO", score: 0.62, cat: "Stablecoin" },
+                ].map((protocol) => (
+                  <div key={protocol.name} className="space-y-1.5">
+                    <div className="flex justify-between text-[10px] font-mono">
+                      <span className="text-white">{protocol.name}</span>
+                      <span className="text-text-muted uppercase tracking-widest">{protocol.cat}</span>
                     </div>
-                    <p className="text-xs text-text-muted">{t.desc}</p>
+                    <div className="h-1.5 w-full bg-white/5 rounded-full overflow-hidden">
+                      <motion.div
+                        initial={{ width: 0 }}
+                        animate={{ width: `${protocol.score * 100}%` }}
+                        transition={{ duration: 1, ease: "easeOut" }}
+                        className="h-full bg-gradient-to-r from-data-blue to-stability-green"
+                      />
+                    </div>
                   </div>
                 ))}
               </div>
+              <div className="mt-8 p-3 rounded bg-crisis-red/5 border border-crisis-red/10 text-[10px] text-text-muted italic">
+                *Scores represent the probability of insolvency under a -20% global collateral shock.
+              </div>
             </GlassPanel>
           </div>
-        </div>
-      </section>
+        </section>
 
-      {/* Footer / Stats */}
-      <div className="border-t border-white/10 pt-16 mt-16 text-center">
-        <div className="inline-flex items-center gap-2 text-text-muted mb-4">
-          <Code className="w-4 h-4" />
-          <span className="text-sm font-mono">
-            Engine Build: {topology?.node_count ?? "4,500+"} Protocols / {topology?.edge_count ?? "15,000+"} Edges
-          </span>
+        {/* Layer 3: Adversarial AI Whale */}
+        <section>
+          <SectionHeader
+            icon={Zap}
+            title="Layer 3: Agentic Adversarial AI"
+            subtitle="Autonomous LLM agents attempting to solve for the most profitable exploit vectors."
+          />
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+            <GlassPanel className="relative overflow-hidden group">
+              <div className="absolute top-0 right-0 p-8 opacity-5 group-hover:opacity-10 transition-opacity">
+                <Server className="w-32 h-32" />
+              </div>
+              <div className="space-y-6 relative">
+                <p className="text-text-secondary text-sm">
+                  Rather than fixed scripts, REDLINE deploys a GPT-4o class <strong>"Agentic Whale"</strong>.
+                  The agent views the current pool state, reasoning round-by-round to find
+                  multi-step oracle-skew and sandwich attacks.
+                </p>
+
+                <div className="p-4 bg-void/50 border border-white/10 rounded-lg font-mono text-[11px] space-y-2">
+                  <div className="text-stability-green">{"> Thinking (Round 3)..."}</div>
+                  <div className="text-text-muted">Analyzing Curve pool depth at tick 2800...</div>
+                  <div className="text-text-muted">Simulating Flash Loan: $50M on WETH/USDC...</div>
+                  <div className="text-crisis-red font-bold">Inferred Profit: 2,400 ETH (Target Locked)</div>
+                </div>
+              </div>
+            </GlassPanel>
+
+            <GlassPanel title="Adversarial Verification Suite">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
+                <div className="p-4 bg-white/5 border border-white/10 rounded-lg hover:border-crisis-red/30 transition-colors">
+                  <ShieldAlert className="w-5 h-5 text-crisis-red mb-2" />
+                  <div className="text-xs font-bold text-white mb-1">Oracle Front-Running</div>
+                  <p className="text-[10px] text-text-muted leading-relaxed">Agent exploits sub-second latency gaps between the Rust CPMM and simulated price feeds.</p>
+                </div>
+                <div className="p-4 bg-white/5 border border-white/10 rounded-lg hover:border-data-blue/30 transition-colors">
+                  <Network className="w-5 h-5 text-data-blue mb-2" />
+                  <div className="text-xs font-bold text-white mb-1">Liquidation Cascades</div>
+                  <p className="text-[10px] text-text-muted leading-relaxed">AI coordinates predatory sell-offs to trigger margin calls on recursive-looping positions.</p>
+                </div>
+              </div>
+            </GlassPanel>
+          </div>
+        </section>
+
+        {/* Footer */}
+        <div className="border-t border-white/10 pt-16 mt-16 text-center">
+          <div className="inline-flex items-center gap-2 text-text-muted mb-4 group cursor-default">
+            <Code className="w-4 h-4 group-hover:text-stability-green transition-colors" />
+            <span className="text-[10px] font-mono uppercase tracking-[0.2em]">
+              Build 2026.02.22 // Protocols: {statsData.node_count} // TVL: {statsData.total_tvl_monitored}
+            </span>
+          </div>
+          <p className="text-xs text-text-secondary max-w-2xl mx-auto leading-relaxed">
+            REDLINE Systemic Risk Environment <br />
+            Engineered for the 2026 SPIT Hackathon by Team LowerTaperFade
+          </p>
         </div>
-        <p className="text-text-secondary max-w-2xl mx-auto">
-          Rust-eze DeFi Risk &amp; Liquidity Simulation Lab <br />
-          Stack: React (Vite) &bull; Python (FastAPI) &bull; Rust (PyO3) &bull; PyTorch (GNN)
-        </p>
       </div>
     </div>
   );

@@ -8,7 +8,7 @@ import Methodology from "./pages/Methodology";
 import Implementation from "./pages/Implementation";
 import Simulation from "./pages/Simulation";
 import ProtocolExplorer from "./pages/BankExplorer";
-import Benchmarking from "./pages/Benchmarking";
+// import Benchmarking from "./pages/Benchmarking";
 import Terminology from "./pages/Terminology";
 import HowToUse from "./pages/HowToUse";
 
@@ -20,7 +20,7 @@ export default function App() {
         <Route path="/methodology" element={<Methodology />} />
         <Route path="/implementation" element={<Implementation />} />
         <Route path="/simulation" element={<Simulation />} />
-        <Route path="/benchmarking" element={<Benchmarking />} />
+        {/* <Route path="/benchmarking" element={<Benchmarking />} /> */}
         <Route path="/protocols" element={<ProtocolExplorer />} />
         <Route path="/terminology" element={<Terminology />} />
         <Route path="/how-to-use" element={<HowToUse />} />
