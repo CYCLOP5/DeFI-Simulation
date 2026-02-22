@@ -212,6 +212,7 @@ export default function Benchmarking() {
                 subValue="Threshold violations"
                 trend={results.a.total_breaches > 0 ? "down" : "up"}
                 icon={AlertTriangle}
+                suffix=""
               />
             </div>
 
@@ -268,6 +269,7 @@ export default function Benchmarking() {
                 subValue="Threshold violations"
                 trend={results.b.total_breaches > 0 ? "down" : "up"}
                 icon={AlertTriangle}
+                suffix=""
                 className="opacity-75"
               />
             </div>

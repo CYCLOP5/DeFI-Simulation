@@ -622,7 +622,7 @@ export default function Simulation() {
             <span className="text-[10px] text-text-muted uppercase tracking-wider font-[family-name:var(--font-mono)]">
               Dataset
             </span>
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-4 gap-1.5">
               {[
                 { label: "1K", value: 1_000, desc: "~5s" },
                 { label: "2K", value: 2_000, desc: "~10s" },
@@ -630,6 +630,11 @@ export default function Simulation() {
                 { label: "10K", value: 10_000, desc: "~45s" },
                 { label: "50K", value: 50_000, desc: "~5min" },
                 { label: "100K", value: 100_000, desc: "~12min" },
+                { label: "500K", value: 500_000, desc: "~30min" },
+                { label: "1M", value: 1_000_000, desc: "~1hr" },
+                { label: "2M", value: 2_000_000, desc: "~2hr" },
+                { label: "5M", value: 5_000_000, desc: "~5hr" },
+                { label: "All", value: 0, desc: "Full" },
               ].map((preset) => (
                 <button
                   key={preset.label}
