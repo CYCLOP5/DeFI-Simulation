@@ -360,16 +360,15 @@ export default function Implementation() {
                 The core AMM constant-product simulation is offloaded to Rust via{" "}
                 <TechBadge>PyO3</TechBadge> for sub-millisecond slippage curve computation.
               </p>
-              <CodeSnippet code={`# backend/api.py — Rust AMM integration
+              <CodeSnippet code={`# backend/simulation_engine.py — Rust AMM integration
 from encs_rust import AMMPool
 
-pool = AMMPool(
-    reserve_a=pool_liquidity / pool_price,
-    reserve_b=pool_liquidity,
-)
-curve = pool.slippage_curve(steps=200)
+pool = AMMPool.from_price(pool_price, pool_liquidity)
+curve = pool.liquidity_depth_curve(n_points=200, max_frac=0.5)
 
-# Returns: [(trade_fraction, slippage_pct), ...]`} />
+# Returns: [(trade_size, amount_out, slippage_pct), ...]
+# Also: pool.execute_swap(amount_in, zero_for_one)
+#        pool.impermanent_loss()  # V3 tick-range-aware`} />
               <p className="text-text-secondary mt-4">
                 The Rust engine computes the complete slippage curve:
               </p>
@@ -603,9 +602,9 @@ for round_num in range(llm_rounds):
               { name: "CreditScoring", desc: "On-chain dynamic credit tier registry (AAA–C)", color: "text-stability-green" },
               { name: "PerpetualFutures", desc: "20x leverage, hourly funding rates, liquidation engine", color: "text-data-blue" },
               { name: "OptionsVault", desc: "European options with on-chain Black-Scholes Greeks", color: "text-data-blue" },
-              { name: "IdentityRegistry", desc: "8 RBAC roles: admin, auditor, operator, verifier...", color: "text-neon-purple" },
-              { name: "GovernanceDAO", desc: "Proposal/vote/execute with quorum, timelock, delegation", color: "text-neon-purple" },
-              { name: "GovernanceToken", desc: "ERC-20 governance token with vote delegation", color: "text-neon-purple" },
+              { name: "IdentityRegistry", desc: "8 RBAC roles: admin, retail, whale, liquidator, auditor, lender, borrower, arbitrageur", color: "text-neon-purple" },
+              { name: "GovernanceDAO", desc: "Minimal governance with deliberate attack surfaces (no timelock, no quorum)", color: "text-neon-purple" },
+              { name: "GovernanceToken", desc: "ERC-20 voting token (1M supply) for DAO proposals", color: "text-neon-purple" },
               { name: "PrivateOrderRouter", desc: "Commit-reveal + Poseidon hash based dark pool", color: "text-amber-400" },
               { name: "ZKSoulboundToken", desc: "Non-transferable credential verified by Groth16", color: "text-amber-400" },
               { name: "Groth16Verifier", desc: "On-chain ZK proof verification (~200K gas)", color: "text-amber-400" },
@@ -698,7 +697,7 @@ for round_num in range(llm_rounds):
       {/* Cross-Protocol Contagion */}
       <section className="mb-24">
         <SectionHeader
-          icon={Globe}
+          icon={Network}
           title="Cross-Protocol Contagion & Reports"
           subtitle="Contagion cascading, AI reports, and the full API surface."
         />

@@ -56,11 +56,94 @@ _BASE = Path(__file__).resolve().parent
 DATA_DIR = _BASE / "data_output" / "uniswap" / "swaps"
 ANVIL_URL = "http://127.0.0.1:8545"
 
-SLIPPAGE_THRESHOLD = 15.0          # % — triggers layer 2
+SLIPPAGE_THRESHOLD = 15.0          # % — default layer 2 trigger
 DEFAULT_ATTACK_VOLUME = 1_000_000.0
 DEFAULT_ORACLE_LATENCY = 0.5       # seconds
 DEFAULT_LIQUIDITY = 1e12           # fallback pool liquidity
 NUM_WORKERS = multiprocessing.cpu_count() or 4
+
+# ── attack type definitions ───────────────────────────────────────────
+
+ATTACK_TYPE_FLASH_LOAN_DRAIN = "flash_loan_drain"
+ATTACK_TYPE_ORACLE_MANIPULATION = "oracle_manipulation"
+ATTACK_TYPE_HIGH_LIQUIDITY = "high_liquidity"
+ATTACK_TYPE_AGENTIC_WHALE = "agentic_whale"
+ATTACK_TYPE_SANDWICH = "sandwich"
+ATTACK_TYPE_DEFAULT = "default"
+
+# per-attack-type slippage breach thresholds (% — lower = more sensitive)
+# calibrated to real DeFi: Chainlink deviation triggers are 0.5–1%, sandwich
+# attacks exploit sub-percent slippage, flash loans produce 5–15% impact.
+ATTACK_SLIPPAGE_THRESHOLDS: dict[str, float] = {
+    ATTACK_TYPE_FLASH_LOAN_DRAIN:    8.0,   # brute-force drain — aggressive but realistic
+    ATTACK_TYPE_ORACLE_MANIPULATION: 1.0,   # precision exploit — Chainlink-level sensitivity
+    ATTACK_TYPE_HIGH_LIQUIDITY:     10.0,   # resilient pool — still meaningful threshold
+    ATTACK_TYPE_AGENTIC_WHALE:       3.0,   # AI-guided — moderate sensitivity
+    ATTACK_TYPE_SANDWICH:            0.5,   # MEV sandwich — sub-percent tolerance
+    ATTACK_TYPE_DEFAULT:             5.0,   # general purpose
+}
+
+# per-attack-type predator trigger multiplier (fraction of slippage threshold)
+# lower value = predator fires earlier (more sensitive)
+ATTACK_PREDATOR_TRIGGER: dict[str, float] = {
+    ATTACK_TYPE_FLASH_LOAN_DRAIN:   0.30,
+    ATTACK_TYPE_ORACLE_MANIPULATION: 0.15,  # fires at 0.15% — exploits tiny oracle lag
+    ATTACK_TYPE_HIGH_LIQUIDITY:     0.40,
+    ATTACK_TYPE_AGENTIC_WHALE:      0.25,
+    ATTACK_TYPE_SANDWICH:            0.50,
+    ATTACK_TYPE_DEFAULT:            0.30,
+}
+
+# per-attack-type effective liquidity multiplier applied to pool_liquidity.
+# lower factor = thinner liquidity = larger price impact per unit of volume.
+# realistic concentrated-liquidity pools hold $10M–$500M, not $1T.
+ATTACK_LIQUIDITY_FACTOR: dict[str, float] = {
+    ATTACK_TYPE_FLASH_LOAN_DRAIN:   0.005,  # very thin — flash loan targets weakest pools
+    ATTACK_TYPE_ORACLE_MANIPULATION: 0.01,  # thin — oracle exploit targets low-liq pools
+    ATTACK_TYPE_HIGH_LIQUIDITY:     1.0,    # deep pool — stress test resilience
+    ATTACK_TYPE_AGENTIC_WHALE:      0.02,   # moderate — whale targets mid-liq pools
+    ATTACK_TYPE_SANDWICH:            0.05,   # moderate — sandwich works on normal pools
+    ATTACK_TYPE_DEFAULT:            0.10,   # general purpose
+}
+
+# per-attack-type oracle alpha multiplier (applied on top of latency-based α).
+# < 1.0 = more stale reference (oracle exploit), > 1.0 = faster tracking.
+ATTACK_ORACLE_ALPHA_MULT: dict[str, float] = {
+    ATTACK_TYPE_FLASH_LOAN_DRAIN:   0.8,
+    ATTACK_TYPE_ORACLE_MANIPULATION: 0.3,   # very stale — oracle can't keep up
+    ATTACK_TYPE_HIGH_LIQUIDITY:     1.5,    # fast tracking — deep pool has good oracles
+    ATTACK_TYPE_AGENTIC_WHALE:      0.6,
+    ATTACK_TYPE_SANDWICH:            2.0,   # fast — sandwich doesn't exploit oracle lag
+    ATTACK_TYPE_DEFAULT:            1.0,
+}
+
+
+def _resolve_slippage_threshold(attack_type: str | None) -> float:
+    """return the slippage threshold for a given attack type."""
+    return ATTACK_SLIPPAGE_THRESHOLDS.get(
+        attack_type or ATTACK_TYPE_DEFAULT, SLIPPAGE_THRESHOLD,
+    )
+
+
+def _resolve_predator_trigger(attack_type: str | None) -> float:
+    """return the predator trigger fraction for a given attack type."""
+    return ATTACK_PREDATOR_TRIGGER.get(
+        attack_type or ATTACK_TYPE_DEFAULT, 0.5,
+    )
+
+
+def _resolve_liquidity_factor(attack_type: str | None) -> float:
+    """return the effective liquidity multiplier for a given attack type."""
+    return ATTACK_LIQUIDITY_FACTOR.get(
+        attack_type or ATTACK_TYPE_DEFAULT, 0.10,
+    )
+
+
+def _resolve_oracle_alpha_mult(attack_type: str | None) -> float:
+    """return the oracle alpha multiplier for a given attack type."""
+    return ATTACK_ORACLE_ALPHA_MULT.get(
+        attack_type or ATTACK_TYPE_DEFAULT, 1.0,
+    )
 
 # ── memory safety caps ────────────────────────────────────────────────
 
@@ -206,6 +289,7 @@ class PredatoryLiquidator:
     agent_id: str
     target_address: str = ""
     attack_volume: float = DEFAULT_ATTACK_VOLUME
+    slippage_threshold: float = SLIPPAGE_THRESHOLD
     behavior: AgentBehaviorParams = field(default_factory=AgentBehaviorParams)
 
     def generate_attack(self) -> tuple[float, bool]:
@@ -216,7 +300,7 @@ class PredatoryLiquidator:
 
     def should_liquidate(self, slippage: float) -> bool:
         """true when observed slippage breaches the threshold."""
-        return slippage >= SLIPPAGE_THRESHOLD
+        return slippage >= self.slippage_threshold
 
 
 @dataclass
@@ -462,6 +546,9 @@ def _run_wind_tunnel_chunk(
     pool_params: dict[str, Any],
     attack_volume: float,
     contagion_edges: list[tuple[str, str, float]] | None = None,
+    oracle_latency: float = DEFAULT_ORACLE_LATENCY,
+    slippage_threshold: float = SLIPPAGE_THRESHOLD,
+    attack_type: str | None = None,
 ) -> list[dict[str, Any]]:
     """replay a chunk of historical swaps through the rust amm core.
 
@@ -477,6 +564,17 @@ def _run_wind_tunnel_chunk(
 
     synthetic agent orders are injected between historical events to
     simulate retail noise and predatory pressure.
+
+    *oracle_latency* creates a stale-price window: the arb bot's
+    reference price lags behind the actual pool price, allowing larger
+    divergences before correction.  higher latency → more breaches.
+
+    *slippage_threshold* overrides the default breach sensitivity per
+    attack type.
+
+    *attack_volume* scales a fraction of historical swaps by
+    ``attack_volume / DEFAULT_ATTACK_VOLUME`` to simulate amplified
+    stress conditions.
     """
     rows: list[dict[str, Any]] = chunk_df.to_dicts()
     del chunk_df  # free the Arrow buffer now that we have dicts
@@ -487,16 +585,44 @@ def _run_wind_tunnel_chunk(
         pool_params["liquidity"],
     )
 
+    # ── attack_volume → swap scaling ──────────────────────────────────
+    # compute a multiplier: at DEFAULT_ATTACK_VOLUME it's 1.0;
+    # a 50M attack_volume with 1M default → top 10% of swaps get 50× size
+    attack_multiplier = max(1.0, attack_volume / DEFAULT_ATTACK_VOLUME)
+
+    # ── oracle_latency → stale-price EMA lag ──────────────────────────
+    # α controls how fast the reference price tracks the pool price.
+    # larger oracle_latency → smaller α → slower reference update →
+    # bigger price divergence window → arb bot fires less (stale oracle
+    # can't see the divergence), but more events breach the threshold
+    # because the "true" slippage relative to the stale reference grows.
+    #
+    # mapping: 0s latency → α = 0.10 (normal EMA, like before)
+    #          2s latency → α ≈ 0.04
+    #          4.5s latency → α ≈ 0.02  (very slow correction)
+    # per-attack-type multiplier further tunes staleness.
+    base_alpha = 0.10
+    oracle_alpha = base_alpha / max(1.0, 1.0 + oracle_latency * 0.8)
+    oracle_alpha *= _resolve_oracle_alpha_mult(attack_type)
+    oracle_alpha = max(oracle_alpha, 0.001)  # floor to prevent zero
+
+    # predator trigger fraction for this attack type
+    predator_fraction = _resolve_predator_trigger(attack_type)
+
+    # track oracle divergence events for fraud detector (Layer 1 synthetic)
+    oracle_event_counter = 0
+
     rng = random.Random(hash(multiprocessing.current_process().name))
     retail = RetailAgent(agent_id="retail-bg", max_trade_size=5_000.0)
     predator = PredatoryLiquidator(
         agent_id="predator",
         attack_volume=attack_volume,
+        slippage_threshold=slippage_threshold,
     )
     arb_bot = ArbitrageBot(agent_id="arb-bot")
     mev_actor = MEVActor(agent_id="mev-searcher")
     jit_lp = JITLiquidityProvider(agent_id="jit-lp")
-    
+
     # secondary contagion pool (if edges provided)
     contagion_pool: AMMPool | None = None
     contagion_weight = 0.0
@@ -510,6 +636,16 @@ def _run_wind_tunnel_chunk(
         )
 
     reference_price = pool.price()
+
+    # sort historical swaps by size to identify the top 10% for scaling
+    amounts_abs = sorted(
+        (abs(float(r["amount0"])) if float(r["amount0"]) > 0 else abs(float(r["amount1"])))
+        for r in rows
+    )
+    if amounts_abs:
+        scale_threshold = amounts_abs[int(len(amounts_abs) * 0.9)]
+    else:
+        scale_threshold = float("inf")
 
     results: list[dict[str, Any]] = []
 
@@ -526,6 +662,30 @@ def _run_wind_tunnel_chunk(
 
         if amount_in <= 0:
             continue
+
+        # ── attack-type-specific swap scaling ─────────────────────────
+        if attack_type == ATTACK_TYPE_ORACLE_MANIPULATION:
+            # oracle manipulation: full amplification on ALL swaps
+            # (persistent pressure) + strong directional bias to push
+            # the pool price away from the stale oracle reference.
+            # at $5M attack / $1M default = 5× multiplier, applied at 1.5×
+            # boost so the $5M actually moves the (now thinner) pool hard.
+            amount_in *= max(1.0, attack_multiplier * 1.5)
+            # first 70% of events: 100% sell pressure (attacker pushes price)
+            # last 30%: mixed (attacker partially unwinds / exit trades)
+            event_progress = len(results) / max(len(rows), 1)
+            if event_progress < 0.70:
+                zero_for_one = True   # pure directional pressure
+            elif rng.random() < 0.50:
+                zero_for_one = True   # still biased but weaker
+        elif attack_type == ATTACK_TYPE_SANDWICH:
+            # sandwich: mild volume scaling — timing is the exploit vector
+            if attack_multiplier > 1.0:
+                amount_in *= max(1.0, attack_multiplier * 0.3)
+        else:
+            # flash_loan_drain, agentic_whale, etc.: top-10% amplification
+            if attack_multiplier > 1.0 and amount_in >= scale_threshold:
+                amount_in *= attack_multiplier
 
         # ── MEV sandwich frontrun ─────────────────────────────────────
         f_amt, b_amt, f_zfo = 0.0, 0.0, False
@@ -550,7 +710,7 @@ def _run_wind_tunnel_chunk(
                     "exec_price":       f_ep,
                     "slippage_pct":     f_slip,
                     "pool_price_after": pool.price(),
-                    "breach":           f_slip >= SLIPPAGE_THRESHOLD,
+                    "breach":           f_slip >= slippage_threshold,
                 })
 
         # ── JIT liquidity injection (before large swaps) ──────────────
@@ -572,7 +732,7 @@ def _run_wind_tunnel_chunk(
             "exec_price":       exec_price,
             "slippage_pct":     slippage_pct,
             "pool_price_after": pool.price(),
-            "breach":           slippage_pct >= SLIPPAGE_THRESHOLD,
+            "breach":           slippage_pct >= slippage_threshold,
         }
         results.append(record)
 
@@ -607,7 +767,7 @@ def _run_wind_tunnel_chunk(
                 "exec_price":       b_ep,
                 "slippage_pct":     b_slip,
                 "pool_price_after": pool.price(),
-                "breach":           b_slip >= SLIPPAGE_THRESHOLD,
+                "breach":           b_slip >= slippage_threshold,
                 "mev_share_rebate": mev_share_rebate,
             })
 
@@ -624,11 +784,11 @@ def _run_wind_tunnel_chunk(
                 "exec_price":       r_ep,
                 "slippage_pct":     r_slip,
                 "pool_price_after": pool.price(),
-                "breach":           r_slip >= SLIPPAGE_THRESHOLD,
+                "breach":           r_slip >= slippage_threshold,
             })
 
         # ── predatory pressure (inject after every breach) ────────────
-        if slippage_pct >= SLIPPAGE_THRESHOLD * 0.5:
+        if slippage_pct >= slippage_threshold * predator_fraction:
             p_amt, p_zfo = predator.generate_attack()
             p_out, p_ep, p_slip = pool.execute_swap(p_amt, p_zfo)
             results.append({
@@ -640,7 +800,7 @@ def _run_wind_tunnel_chunk(
                 "exec_price":       p_ep,
                 "slippage_pct":     p_slip,
                 "pool_price_after": pool.price(),
-                "breach":           p_slip >= SLIPPAGE_THRESHOLD,
+                "breach":           p_slip >= slippage_threshold,
             })
 
             # ── cross-protocol contagion cascade ──────────────────────
@@ -660,13 +820,16 @@ def _run_wind_tunnel_chunk(
                         "exec_price":       c_ep,
                         "slippage_pct":     c_slip,
                         "pool_price_after": contagion_pool.price(),
-                        "breach":           c_slip >= SLIPPAGE_THRESHOLD,
+                        "breach":           c_slip >= slippage_threshold,
                         "contagion_weight": contagion_weight,
                     })
 
         # ── arbitrage bot ─────────────────────────────────────────────
-        # EMA of reference price to represent external market consensus
-        reference_price = reference_price * 0.90 + pool.price() * 0.10
+        # EMA of reference price to represent external market consensus.
+        # oracle_alpha controls how fast the reference tracks the pool:
+        # higher oracle_latency → smaller α → slower correction → bigger
+        # divergence window → more exploitable.
+        reference_price = reference_price * (1.0 - oracle_alpha) + pool.price() * oracle_alpha
         
         arb_order = arb_bot.generate_arb(pool.price(), reference_price)
         if arb_order:
@@ -681,7 +844,52 @@ def _run_wind_tunnel_chunk(
                 "exec_price":       a_ep,
                 "slippage_pct":     a_slip,
                 "pool_price_after": pool.price(),
-                "breach":           a_slip >= SLIPPAGE_THRESHOLD,
+                "breach":           a_slip >= slippage_threshold,
+            })
+
+        # ── synthetic oracle divergence events (Layer 1) ──────────────
+        # For oracle-manipulation scenarios, emit oracle-stale events so
+        # the fraud detector can see the price divergence even when
+        # Layer 2 doesn't run (0 breaches → 0 on-chain oracle updates).
+        oracle_event_counter += 1
+        if attack_type == ATTACK_TYPE_ORACLE_MANIPULATION and oracle_event_counter % 15 == 0:
+            pool_price_now = pool.price()
+            if reference_price > 0:
+                divergence_pct = abs(pool_price_now - reference_price) / reference_price * 100
+                results.append({
+                    "timestamp":        row.get("timestamp", ""),
+                    "source":           "oracle-stale",
+                    "amount_in":        0.0,
+                    "zero_for_one":     False,
+                    "amount_out":       0.0,
+                    "exec_price":       0.0,
+                    "slippage_pct":     divergence_pct,
+                    "pool_price_after": pool_price_now,
+                    "breach":           divergence_pct >= slippage_threshold,
+                    "oracle_old_price": reference_price,
+                    "oracle_new_price": pool_price_now,
+                    "oracle_divergence_pct": divergence_pct,
+                })
+
+        # ── oracle-attacker second push (oracle manipulation only) ────
+        # When slippage breaches predator threshold during oracle attacks,
+        # inject a deliberate directional swap modeling the attacker's
+        # second push against the stale oracle.
+        if (attack_type == ATTACK_TYPE_ORACLE_MANIPULATION
+                and slippage_pct >= slippage_threshold * predator_fraction
+                and len(results) < MAX_EVENTS_PER_WORKER):
+            oa_amt = attack_volume * 0.5
+            oa_out, oa_ep, oa_slip = pool.execute_swap(oa_amt, True)
+            results.append({
+                "timestamp":        row.get("timestamp", ""),
+                "source":           "oracle-attacker",
+                "amount_in":        oa_amt,
+                "zero_for_one":     True,
+                "amount_out":       oa_out,
+                "exec_price":       oa_ep,
+                "slippage_pct":     oa_slip,
+                "pool_price_after": pool.price(),
+                "breach":           oa_slip >= slippage_threshold,
             })
 
     # return events + final pool state for IL aggregation
@@ -802,8 +1010,23 @@ def _run_crash_batch(
                 "breach_idx": idx,
             })
 
+            # ── oracle latency simulation ──────────────────────────────
+            # Instead of just sleeping, we capture health factor BEFORE the
+            # oracle update lands (simulating a stale-price window), then
+            # capture it again AFTER.  Higher latency → more time for the
+            # attacker to act before defenses catch up.  We also advance the
+            # anvil block timestamp by the latency duration so that on-chain
+            # interest accruals and time-dependent logic reflect the gap.
+            health_before_oracle = 0
             if oracle_latency > 0:
-                time.sleep(oracle_latency)
+                try:
+                    health_before_oracle = web3_client.get_health_factor(
+                        w3, pool_contract, victim_addr,
+                    )
+                except Exception:
+                    health_before_oracle = 0
+                # advance on-chain time to simulate the latency window
+                web3_client.advance_time(w3, int(oracle_latency))
 
             try:
                 health = web3_client.get_health_factor(
@@ -1083,19 +1306,31 @@ def run_simulation(
     data_dir: Path = DATA_DIR,
     max_rows: int | None = None,
     pool_liquidity: float | None = None,
+    pool_price: float | None = None,
     enable_llm_agents: bool = False,
+    attack_type: str | None = None,
 ) -> dict[str, Any]:
     """full simulation: load data → layer 1 (parallel) → layer 2 (on-chain).
 
     returns aggregated metrics dict suitable for mlflow logging.
     when max_rows is set, the dataset is sampled down to that size
     before processing to keep memory usage bounded.
+
+    *attack_type* selects per-scenario slippage thresholds, predator
+    sensitivity, and downstream parameter scaling.
+
+    *pool_price* overrides the AMM pool seed price when provided.
     """
+    # resolve per-attack-type slippage threshold
+    slippage_threshold = _resolve_slippage_threshold(attack_type)
+
     effective_max = max_rows or DEFAULT_MAX_ROWS
     LOG.info("═══ simulation start ═══  workers=%d  attack_volume=%.0f  "
-             "oracle_latency=%.2fs  max_rows=%s",
+             "oracle_latency=%.2fs  max_rows=%s  attack_type=%s  "
+             "slippage_threshold=%.1f%%",
              num_workers, attack_volume, oracle_latency,
-             effective_max or "all")
+             effective_max or "all", attack_type or "default",
+             slippage_threshold)
 
     # ── load data (already capped via lazy scan when max_rows set) ────
     df = load_swap_events(data_dir, max_rows=effective_max)
@@ -1108,6 +1343,25 @@ def run_simulation(
         "liquidity":      pool_liquidity
                           or float(first.get("liquidity") or DEFAULT_LIQUIDITY),
     }
+
+    # ── per-attack-type effective liquidity scaling ───────────────────
+    # raw pool_liquidity (default 1e12) is unrealistically deep for most
+    # attack scenarios.  scale it down per preset so that the attack_volume
+    # actually moves the pool.  high_liquidity keeps it at 1.0× on purpose.
+    liq_factor = _resolve_liquidity_factor(attack_type)
+    pool_params["liquidity"] *= liq_factor
+    if liq_factor != 1.0:
+        LOG.info("effective liquidity scaled by %.4f× for %s → %.0f",
+                 liq_factor, attack_type or "default", pool_params["liquidity"])
+
+    # override pool seed with explicit pool_price when provided
+    if pool_price is not None:
+        from encs_rust import AMMPool as _AP
+        _seed = _AP.from_price(pool_price, pool_params["liquidity"])
+        pool_params["sqrt_price_x96"] = _seed.sqrt_price_x96
+        pool_params["tick"] = _seed.tick
+        LOG.info("pool seed overridden by pool_price=%.2f", pool_price)
+
     LOG.info("pool seed — sqrt_price_x96=%.2f  tick=%d  liquidity=%.0f",
              pool_params["sqrt_price_x96"],
              pool_params["tick"],
@@ -1161,7 +1415,11 @@ def run_simulation(
     LOG.info("layer 1: launching %d workers …", num_workers)
     t_start = time.perf_counter()
 
-    args = [(chunk, pool_params, attack_volume, contagion_edges or None) for chunk in chunks]
+    args = [
+        (chunk, pool_params, attack_volume, contagion_edges or None,
+         oracle_latency, slippage_threshold, attack_type)
+        for chunk in chunks
+    ]
 
     with multiprocessing.Pool(processes=num_workers) as mp_pool:
         chunk_results = mp_pool.starmap(_run_wind_tunnel_chunk, args)
@@ -1245,6 +1503,21 @@ def run_simulation(
             timestamp=ou.get("timestamp", ""),
         )
 
+    # ingest layer 1 synthetic oracle-stale events (generated during
+    # oracle_manipulation runs) into the fraud detector so the oracle
+    # manipulation detector sees price divergences even when layer 2
+    # produces zero on-chain oracle updates.
+    l1_oracle_events = [
+        r for r in sampled_results if r.get("source") == "oracle-stale"
+    ]
+    for oe in l1_oracle_events:
+        fraud.ingest_oracle_update(
+            price=float(oe.get("oracle_new_price", oe.get("pool_price_after", 0))),
+            timestamp=oe.get("timestamp", ""),
+        )
+    if l1_oracle_events:
+        LOG.info("fraud detection: fed %d L1 oracle-stale events", len(l1_oracle_events))
+
     # ingest LP events from historical data if available
     _ingest_lp_events(fraud, data_dir)
 
@@ -1316,14 +1589,56 @@ def run_simulation(
                  aave_summary.get("total_participants", 0),
                  aave_summary.get("tiers", {}))
 
+        # ── cascade credit downgrades on breaches ─────────────────────
+        # when the simulation produces breaches, simulate the real-world
+        # effect where oracle manipulation / flash-loan cascades trigger
+        # liquidations that degrade highly-leveraged Aave participants.
+        if total_breaches > 0 and max_slippage > 0:
+            severity_ratio = min(1.0, max_slippage / max(slippage_threshold, 0.1))
+            # degrade top N% of profiles by exposure (high leverage = vulnerable)
+            all_aave_profiles = sorted(
+                aave_credit._profiles.values(),
+                key=lambda p: p.current_exposure,
+                reverse=True,
+            )
+            n_to_degrade = max(1, int(len(all_aave_profiles) * severity_ratio * 0.15))
+            degraded = 0
+            for prof in all_aave_profiles[:n_to_degrade]:
+                if prof.current_exposure > 0:
+                    aave_credit.record_liquidation(
+                        prof.address,
+                        timestamp="cascade",
+                        debt_repaid=prof.current_exposure * severity_ratio * 0.5,
+                    )
+                    degraded += 1
+            if degraded > 0:
+                LOG.info("cascade credit downgrade: %d Aave profiles degraded "
+                         "(severity_ratio=%.2f)", degraded, severity_ratio)
+                # refresh the merged summary
+                aave_summary = aave_credit.get_summary()
+                merged_credit["aave_participants"] = aave_summary.get("total_participants", 0)
+                merged_credit["aave_profiles"] = aave_summary.get("profiles", [])
+                merged_credit["aave_tiers"] = aave_summary.get("tiers", {})
+
     il_pct = 0.0
     if worker_final_sqrt_prices:
         # use the worst-case final price across all workers for IL
         # (each worker runs an independent pool from the same seed)
         initial_tick = pool_params["tick"]
 
-        # try to load real tick range from mint data; fallback to static offset
+        # try to load real tick range from mint data; fallback to static offset.
+        # guard: if pool_price was overridden, the real-mint ticks may belong
+        # to a completely different pool (e.g. ticks ~192K for a $3500 pool
+        # vs seeded tick 76013 for $2000).  detect mismatch and fall back.
         real_range = load_real_tick_range(data_dir)
+        if real_range is not None:
+            _rng_mid = (real_range[0] + real_range[1]) // 2
+            if abs(_rng_mid - initial_tick) > 10_000:
+                LOG.warning("IL: real-mint tick midpoint %d is >10K ticks from "
+                            "seeded tick %d — cross-pool mismatch, using fallback",
+                            _rng_mid, initial_tick)
+                real_range = None
+
         if real_range is not None:
             tick_lower, tick_upper = real_range
             LOG.info("IL using real mint tick range: [%d, %d]", tick_lower, tick_upper)
@@ -1398,17 +1713,20 @@ def run_simulation(
     sequencer_downtime_events: list[dict[str, Any]] = []
     if total_breaches > 0:
         LOG.info("simulating L2 sequencer downtime impact …")
-        # simulate a sequencer outage spanning the worst breach window
         worst_breach = max(breaches, key=lambda b: b["slippage_pct"])
-        downtime_duration_s = 3600  # 1 hour outage
-        queued_txs = min(total_breaches * 3, 150)  # pending txs during outage
 
-        # stale oracle price during downtime = last known pre-outage price
+        # downtime scales with oracle_latency: higher lag → worse outage
+        downtime_duration_s = int(3600 * max(1.0, oracle_latency / DEFAULT_ORACLE_LATENCY))
+        # pending txs: scale with breaches AND attack volume
+        vol_factor = max(1.0, attack_volume / DEFAULT_ATTACK_VOLUME)
+        queued_txs = min(int(total_breaches * 3 * vol_factor), 500)
+
         stale_price = int(INITIAL_ORACLE * max(0.01, 1.0 - worst_breach["slippage_pct"] / 100.0))
 
-        # estimate cascading liquidations during replay
-        # after sequencer resumes, all queued oracle updates hit at once
-        cascade_liquidations = int(queued_txs * 0.4)  # ~40% become liquidatable
+        # cascade rate depends on how tight the threshold is
+        # tighter threshold → more marginal positions → higher cascade %
+        cascade_rate = 0.3 + 0.1 * (SLIPPAGE_THRESHOLD / max(slippage_threshold, 1.0))
+        cascade_liquidations = int(queued_txs * min(cascade_rate, 0.9))
 
         sequencer_downtime_events.append({
             "trigger_breach":       worst_breach.get("timestamp", ""),
@@ -1426,10 +1744,10 @@ def run_simulation(
     governance_attack_results: list[dict[str, Any]] = []
     if total_breaches >= 3:
         LOG.info("simulating governance attack vectors …")
-        # model a flash-loan governance attack scenario
-        total_supply = 1_000_000  # GOV token supply
+        # GOV token supply scales with attack volume
+        total_supply = max(1_000_000, int(attack_volume / 10))
         flash_loan_amount = total_supply * 0.51  # 51% for majority
-        attack_cost_eth = flash_loan_amount * 0.001  # flash loan fee
+        attack_cost_eth = flash_loan_amount * 0.001 * max(1.0, oracle_latency)  # higher latency → harder to defend
 
         governance_attack_results.append({
             "attack_type":        "flash_loan_vote",
@@ -1492,6 +1810,8 @@ def run_simulation(
         "sequencer_downtime_events": sequencer_downtime_events,
         "governance_attack_results": governance_attack_results,
         "zk_sbt_enabled": len(zk_proofs) > 0,
+        "attack_type": attack_type or ATTACK_TYPE_DEFAULT,
+        "slippage_threshold": slippage_threshold,
     }
 
     LOG.info("═══ simulation complete ═══")
@@ -1709,8 +2029,19 @@ def main() -> None:
         help="override pool liquidity (default: read from data, fallback 1e12)",
     )
     parser.add_argument(
+        "--pool-price", type=float, default=None,
+        help="override pool price (default: read from data)",
+    )
+    parser.add_argument(
         "--max-rows", type=int, default=None,
         help="max swap events to process (default: all)",
+    )
+    parser.add_argument(
+        "--attack-type", type=str, default=None,
+        choices=[ATTACK_TYPE_FLASH_LOAN_DRAIN, ATTACK_TYPE_ORACLE_MANIPULATION,
+                 ATTACK_TYPE_HIGH_LIQUIDITY, ATTACK_TYPE_AGENTIC_WHALE,
+                 ATTACK_TYPE_SANDWICH],
+        help="attack scenario type (adjusts thresholds and scaling)",
     )
 
     args = parser.parse_args()
@@ -1725,7 +2056,9 @@ def main() -> None:
             "num_workers":      args.workers,
             "crash_workers":    args.crash_workers,
             "pool_liquidity":   args.pool_liquidity or "auto",
-            "slippage_threshold": SLIPPAGE_THRESHOLD,
+            "pool_price":       args.pool_price or "auto",
+            "slippage_threshold": _resolve_slippage_threshold(args.attack_type),
+            "attack_type":      args.attack_type or "default",
             "data_dir":         str(args.data_dir),
         })
 
@@ -1737,6 +2070,8 @@ def main() -> None:
             data_dir=args.data_dir,
             max_rows=args.max_rows,
             pool_liquidity=args.pool_liquidity,
+            pool_price=args.pool_price,
+            attack_type=args.attack_type,
         )
 
         # mlflow.log_metrics only accepts flat numeric values;

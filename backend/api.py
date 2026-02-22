@@ -117,6 +117,23 @@ class SimulationRequest(BaseModel):
         le=5_000_000,
         description="max swap events to process (default: 500K for safety)",
     )
+    attack_type: str | None = Field(
+        default=None,
+        description="attack scenario type: flash_loan_drain, oracle_manipulation, "
+                    "high_liquidity, agentic_whale, sandwich.  "
+                    "adjusts slippage thresholds and scaling per attack profile.",
+    )
+
+    @field_validator("attack_type")
+    @classmethod
+    def validate_attack_type(cls, v: str | None) -> str | None:
+        valid = {
+            None, "flash_loan_drain", "oracle_manipulation",
+            "high_liquidity", "agentic_whale", "sandwich",
+        }
+        if v not in valid:
+            raise ValueError(f"invalid attack_type: {v!r}")
+        return v
 
 
 class SlippageCurve(BaseModel):
@@ -188,6 +205,10 @@ class SimulationResponse(BaseModel):
     # ── ZK-SBT privacy layer ─────────────────────────────────────────
     zk_sbt_enabled: bool = False
 
+    # ── attack scenario metadata ──────────────────────────────────────
+    attack_type: str = "default"
+    slippage_threshold: float = 15.0
+
 
 class TopologyNode(BaseModel):
     """network graph node."""
@@ -248,18 +269,23 @@ def _load_topology() -> dict[str, Any]:
 def _build_slippage_curve(
     base_volume: float,
     base_slippage: float,
+    pool_price: float = 2000.0,
+    pool_liquidity: float = 1e12,
     points: int = 20,
 ) -> list[SlippageCurve]:
-    """generate a slippage curve by scaling volume around the base."""
+    """generate a slippage curve by scaling volume around the base.
+
+    uses the actual pool price and liquidity from the simulation instead
+    of hardcoded values, so different presets produce different curves.
+    """
     from encs_rust import AMMPool
 
-    pool = AMMPool.from_price(2000.0, 1e12)
     curve: list[SlippageCurve] = []
 
     for i in range(1, points + 1):
         frac = i / points
         vol = base_volume * frac * 2.0
-        pool_copy = AMMPool.from_price(2000.0, 1e12)
+        pool_copy = AMMPool.from_price(pool_price, pool_liquidity)
         _, _, slip = pool_copy.execute_swap(vol, True)
         curve.append(SlippageCurve(volume=vol, slippage_pct=slip))
 
@@ -405,7 +431,9 @@ async def simulate(req: SimulationRequest):
                         num_workers=req.num_workers,
                         max_rows=req.max_rows,
                         pool_liquidity=req.pool_liquidity,
+                        pool_price=req.pool_price,
                         enable_llm_agents=req.enable_llm_agents,
+                        attack_type=req.attack_type,
                     ),
                 ),
                 timeout=timeout,
@@ -430,6 +458,8 @@ async def simulate(req: SimulationRequest):
     slippage_curve = _build_slippage_curve(
         base_volume=req.flash_loan_volume,
         base_slippage=metrics.get("max_slippage", 0.0),
+        pool_price=req.pool_price,
+        pool_liquidity=req.pool_liquidity,
     )
 
     llm_results: list[dict[str, Any]] | None = None
@@ -494,6 +524,8 @@ async def simulate(req: SimulationRequest):
         zk_sbt_enabled=metrics.get("zk_sbt_enabled", False),
         aave_events_ingested=int(metrics.get("aave_events_ingested", 0)),
         aave_event_breakdown=metrics.get("aave_event_breakdown", {}),
+        attack_type=metrics.get("attack_type", "default"),
+        slippage_threshold=metrics.get("slippage_threshold", 15.0),
     )
 
 

@@ -177,9 +177,15 @@ class OracleManipulationDetector:
 
     Tracks oracle price history and flags updates that deviate
     significantly from the rolling mean (z-score based).
+
+    Calibrated to real-world oracle thresholds:
+    - Chainlink deviation triggers at 0.5–1%
+    - z_threshold=2.0 catches 2σ deviations (vs default 3.0)
+    - Secondary pct_change check catches >2% EWMA deviation as CRITICAL
+      even when z-score is moderate (e.g. gradual ramp attacks).
     """
 
-    def __init__(self, window: int = 30, z_threshold: float = 3.0):
+    def __init__(self, window: int = 30, z_threshold: float = 2.0):
         self.window = window
         self.z_threshold = z_threshold
         self._prices: deque[float] = deque(maxlen=window)
@@ -187,7 +193,7 @@ class OracleManipulationDetector:
     def ingest(self, oracle_price: float, timestamp: str = "") -> FraudAlert | None:
         self._prices.append(oracle_price)
 
-        if len(self._prices) < 5:
+        if len(self._prices) < 3:
             return None
 
         prices = list(self._prices)
@@ -196,16 +202,30 @@ class OracleManipulationDetector:
         mean_p = _ewma(prices[:-1], alpha=0.3)
         std_p = np.std(prices[:-1])
         z = _zscore(oracle_price, mean_p, std_p)
+        pct_change = ((oracle_price - mean_p) / mean_p) * 100 if mean_p > 0 else 0
+        abs_pct = abs(pct_change)
 
-        if z > self.z_threshold:
-            pct_change = ((oracle_price - mean_p) / mean_p) * 100 if mean_p > 0 else 0
-            severity = Severity.CRITICAL if z > 6.0 else (
-                Severity.HIGH if z > 4.5 else Severity.MEDIUM
-            )
+        # Two detection paths:
+        # 1. Statistical: z-score exceeds threshold (catches sudden jumps)
+        # 2. Percentage: >2% EWMA deviation (catches gradual ramps where
+        #    std is elevated but absolute deviation is clearly anomalous)
+        if z > self.z_threshold or abs_pct > 2.0:
+            # severity calibration:
+            #   CRITICAL: z > 4.0 OR pct > 5% (serious manipulation)
+            #   HIGH:     z > 2.5 OR pct > 2% (significant deviation)
+            #   MEDIUM:   anything above threshold
+            if z > 4.0 or abs_pct > 5.0:
+                severity = Severity.CRITICAL
+            elif z > 2.5 or abs_pct > 2.0:
+                severity = Severity.HIGH
+            else:
+                severity = Severity.MEDIUM
+
+            confidence = min(1.0, max(z / 8.0, abs_pct / 10.0))
             return FraudAlert(
                 alert_type="oracle_manipulation",
                 severity=severity,
-                confidence=min(1.0, z / 10.0),
+                confidence=confidence,
                 description=(
                     f"Oracle price anomaly: {pct_change:+.2f}% change "
                     f"(z-score={z:.2f}), possible manipulation"

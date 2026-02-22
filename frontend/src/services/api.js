@@ -68,6 +68,7 @@ export function runSimulation(params = {}) {
     llm_rounds:              params.llmRounds             ?? 5,
     pool_price:              params.poolPrice             ?? 2000,
     pool_liquidity:          params.poolLiquidity         ?? 1e12,
+    attack_type:             params.attackType            ?? null,
   };
   // Only include max_rows when explicitly set (null = use entire dataset)
   if (params.maxRows != null) {

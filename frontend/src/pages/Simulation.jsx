@@ -99,37 +99,36 @@ function Toggle({ label, checked, onChange, description }) {
   );
 }
 
-/* -- Scenario Presets for DeFi Simulation --------------------------- */
 const SCENARIOS = {
   FLASH_LOAN_DRAIN: {
     label: "Flash Loan Drain Attack",
     description: "Massive flash loan exploiting oracle lag to drain pool liquidity",
     detailText: "Simulates uncollateralized flash loans exploiting oracle latency to drain AMM pool liquidity via slippage manipulation. A $50M loan tests maximum extraction against 2s oracle lag.",
-    params: { flashLoanVolume: 50_000_000, oracleLagMs: 2000, enableLlmAttacker: false },
+    params: { flashLoanVolume: 50_000_000, oracleLagMs: 2000, enableLlmAttacker: false, attackType: "flash_loan_drain", poolLiquidity: 1e10 },
   },
   ORACLE_MANIPULATION: {
     label: "Oracle Manipulation",
     description: "Moderate loan size but extreme oracle latency enables price manipulation",
     detailText: "Exploits extreme oracle staleness (4.5s lag) to front-run price updates and manipulate AMM spot price before the reference catches up. Moderate loan size ($5M) tests precision over brute force.",
-    params: { flashLoanVolume: 5_000_000, oracleLagMs: 4500, enableLlmAttacker: false },
+    params: { flashLoanVolume: 5_000_000, oracleLagMs: 4500, enableLlmAttacker: false, attackType: "oracle_manipulation", poolLiquidity: 1e10 },
   },
   HIGH_LIQUIDITY_POOL: {
     label: "High Liquidity Pool (Resilient)",
     description: "Deep liquidity absorbs attack with minimal slippage",
     detailText: "Stress-tests a resilient deep-liquidity pool where large swaps are absorbed with minimal slippage. Demonstrates how concentrated liquidity depth neutralises flash loan attacks.",
-    params: { flashLoanVolume: 10_000_000, oracleLagMs: 200, enableLlmAttacker: false },
+    params: { flashLoanVolume: 10_000_000, oracleLagMs: 200, enableLlmAttacker: false, attackType: "high_liquidity", poolLiquidity: 1e13 },
   },
   AGENTIC_WHALE_ATTACK: {
     label: "Agentic AI Whale Attack",
     description: "LLM-guided adversarial agent optimizes multi-round attack strategy",
     detailText: "LLM-guided adversarial agent optimises trade size, timing, and multi-round strategy across 10 attack rounds. Tests autonomous AI-driven exploit discovery against pool defences.",
-    params: { flashLoanVolume: 25_000_000, oracleLagMs: 1500, enableLlmAttacker: true, llmRounds: 10 },
+    params: { flashLoanVolume: 25_000_000, oracleLagMs: 1500, enableLlmAttacker: true, llmRounds: 10, attackType: "agentic_whale", poolLiquidity: 5e10 },
   },
   MICRO_EXPLOIT: {
     label: "Micro Exploit (Sandwich)",
     description: "Small, fast sandwich attack exploiting tight oracle windows",
     detailText: "Small, fast sandwich attack exploiting tight 100ms oracle windows. Simulates MEV-style front-running and back-running to extract value from individual swaps.",
-    params: { flashLoanVolume: 500_000, oracleLagMs: 100, enableLlmAttacker: false },
+    params: { flashLoanVolume: 500_000, oracleLagMs: 100, enableLlmAttacker: false, attackType: "sandwich", poolLiquidity: 5e9 },
   },
 };
 
@@ -220,6 +219,7 @@ export default function Simulation() {
   const [poolLiquidity, setPoolLiquidity] = useState(1e12);
   const [maxRows, setMaxRows] = useState(2_000); // 2K default — safe for RAM
   const [selectedScenario, setSelectedScenario] = useState("");
+  const [attackType, setAttackType] = useState(null);
   const [detailOpen, setDetailOpen] = useState(false);
 
   /* -- Apply Scenario Preset -- */
@@ -233,6 +233,7 @@ export default function Simulation() {
     if (s.params.llmRounds !== undefined) setLlmRounds(s.params.llmRounds);
     if (s.params.poolPrice !== undefined) setPoolPrice(s.params.poolPrice);
     if (s.params.poolLiquidity !== undefined) setPoolLiquidity(s.params.poolLiquidity);
+    if (s.params.attackType !== undefined) setAttackType(s.params.attackType);
   };
 
   // -- Load topology --
@@ -282,6 +283,7 @@ export default function Simulation() {
         llmRounds,
         poolPrice,
         poolLiquidity,
+        attackType,
         maxRows: maxRows || null, // 0 → null → use entire dataset
       });
       setPrevResults(results);
@@ -291,7 +293,7 @@ export default function Simulation() {
     } finally {
       setSimulating(false);
     }
-  }, [flashLoanVolume, oracleLagMs, enableLlmAttacker, llmRounds, poolPrice, poolLiquidity, maxRows, results]);
+  }, [flashLoanVolume, oracleLagMs, enableLlmAttacker, llmRounds, poolPrice, poolLiquidity, attackType, maxRows, results]);
 
   /* Chart data (slippage curve, IL) now computed only inside DetailedAnalysis */
 

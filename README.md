@@ -86,7 +86,7 @@ A full-stack adversarial simulation platform that stress-tests DeFi protocols ag
 │                                                                              │
 ├──────────────────────────────────────────────────────────────────────────────┤
 │                                                                              │
-│   Simulation Engine (simulation_engine.py — 1,750+ lines)                    │
+│   Simulation Engine (simulation_engine.py — 1,900+ lines)                    │
 │   ┌─────────────────┐  ┌──────────────────┐  ┌─────────────────────────┐     │
 │   │  Layer 1         │  │  Layer 2          │  │  Layer 3                │     │
 │   │  Wind Tunnel     │  │  Crash Test       │  │  Scoring & Anomalies   │     │
@@ -183,7 +183,6 @@ A full-stack adversarial simulation platform that stress-tests DeFi protocols ag
 ```
 low-taper-fade/
 ├── README.md
-├── codebase_enhancements.md
 │
 ├── scripts/
 │   ├── setup.sh                 full environment bootstrap (conda + maturin + forge + npm)
@@ -200,7 +199,7 @@ low-taper-fade/
 │
 ├── backend/
 │   ├── api.py                   FastAPI endpoints (11 routes, inc. PDF report)
-│   ├── simulation_engine.py     dual-layer simulation engine (1,750+ lines)
+│   ├── simulation_engine.py     dual-layer simulation engine (1,900+ lines)
 │   ├── report_generator.py      themed PDF + Markdown report generator (1,649 lines)
 │   ├── agentic_attacker.py      LLM-driven adversarial MEV bot
 │   ├── ml_pipeline.py           GAT contagion model training (1,296 lines)
@@ -293,7 +292,7 @@ low-taper-fade/
 
 ## Simulation Engine
 
-The simulation engine (`simulation_engine.py`, 1,750+ lines) runs a three-layer pipeline, orchestrated by `run_simulation()` and tracked via MLflow. It produces a comprehensive metrics dictionary consumed by the API, frontend, and PDF report generator.
+The simulation engine (`simulation_engine.py`, 1,900+ lines) runs a three-layer pipeline, orchestrated by `run_simulation()` and tracked via MLflow. It produces a comprehensive metrics dictionary consumed by the API, frontend, and PDF report generator.
 
 ### Layer 1 — Wind Tunnel (Rust AMM)
 
@@ -577,7 +576,7 @@ Dual-layer credit scoring system (on-chain + off-chain) with ZK privacy:
 
 ## Agentic Attacker (LLM-MEV Bot)
 
-`agentic_attacker.py` (375 lines) implements an LLM-driven adversarial agent that iteratively discovers and executes MEV strategies:
+`agentic_attacker.py` (471 lines) implements an LLM-driven adversarial agent that iteratively discovers and executes MEV strategies:
 
 ```
 for round in 1..MAX_ROUNDS:
