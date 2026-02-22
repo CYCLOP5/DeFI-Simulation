@@ -262,7 +262,7 @@ export default function Methodology() {
             <p className="text-text-secondary leading-relaxed text-sm">
               Trained on <b className="text-white">283 weekly DExposure snapshots (2020–2025)</b> with
               temporal train/val/test split (70/15/15). Protocols with TVL drops &gt; 30% on
-              TVL &gt; $1M are labelled as crash events (<Tex>{"\\text{CRASH\\_THRESHOLD} = 0.3"}></Tex>).
+              TVL &gt; $1M are labelled as crash events (<Tex>{"\\text{CRASH\\_THRESHOLD} = 0.3"}</Tex>).
               Outputs both <b className="text-white">binary classification</b> (crash/no-crash) and
               <b className="text-white">bounded regression</b> (TVL drop in [0,1] via sigmoid + Huber loss).
             </p>
