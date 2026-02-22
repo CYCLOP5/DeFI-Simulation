@@ -5,7 +5,6 @@ import {
   Settings,
   Loader2,
   AlertTriangle,
-  TrendingDown,
   Zap,
   Info,
   X,
@@ -13,7 +12,6 @@ import {
   ChevronRight,
   Bot,
   FileText,
-  ShieldCheck,
 } from "lucide-react";
 import GlassPanel from "../components/GlassPanel";
 import MetricCard from "../components/MetricCard";
@@ -22,20 +20,7 @@ import DetailedAnalysis from "../components/DetailedAnalysis";
 import { runSimulation } from "../services/api";
 import { preloadTopology } from "../services/topologyCache";
 import { cn } from "../lib/utils";
-import {
-  LineChart,
-  Line,
-  XAxis,
-  YAxis,
-  Tooltip,
-  ResponsiveContainer,
-  Area,
-  AreaChart,
-  Bar,
-  ComposedChart,
-  CartesianGrid,
-  Legend,
-} from "recharts";
+/* Recharts removed from bottom bar — charts live in DetailedAnalysis only */
 
 /* -- Slider Input -------------------------------------------------- */
 function Slider({ label, value, onChange, min, max, step = 0.01, suffix = "", description, formatValue }) {
@@ -167,6 +152,51 @@ export default function Simulation() {
   const [contagionLinks, setContagionLinks] = useState(null);
   const contagionTimerRef = useRef(null);
 
+  /* ── Simulation-driven failure status map ─────────────────────────
+     Maps each topology node to "Liquidated" / "At Risk" / "Safe"
+     using the simulation severity metrics + GNN risk scores.
+     Drives the graph colouring & contagion cascade animation.
+     ─────────────────────────────────────────────────────────────── */
+  const statusMap = useMemo(() => {
+    if (!topology?.nodes || !results) return {};
+
+    const nodes = topology.nodes;
+    const map = {};
+
+    // Severity factor from simulation results (0 → 1)
+    const breachRate = Math.min(
+      (results.total_breaches ?? 0) / Math.max(results.total_events ?? 1, 1),
+      1,
+    );
+    const hasLiquidations = (results.total_liquidated ?? 0) > 0;
+    const hasCascades = (results.contagion_cascades ?? 0) > 0;
+    const slippageSeverity = Math.min((results.max_slippage ?? 0) / 30, 1);
+
+    const severity = Math.min(
+      breachRate * 0.3 +
+        slippageSeverity * 0.3 +
+        (hasLiquidations ? 0.2 : 0) +
+        (hasCascades ? 0.2 : 0),
+      1,
+    );
+
+    // Thresholds shift downward with severity (more nodes fail in a severe attack)
+    const liquidationThreshold = Math.max(0.8 - severity * 0.4, 0.3);
+    const atRiskThreshold = Math.max(0.4 - severity * 0.2, 0.15);
+
+    for (const node of nodes) {
+      const risk = node.gnn_risk_score ?? node.risk_score ?? 0;
+      if (risk >= liquidationThreshold) {
+        map[node.id] = "Liquidated";
+      } else if (risk >= atRiskThreshold) {
+        map[node.id] = "At Risk";
+      } else {
+        map[node.id] = "Safe";
+      }
+    }
+    return map;
+  }, [topology, results]);
+
   // -- DeFi simulation parameters --
   const [flashLoanVolume, setFlashLoanVolume] = useState(1_000_000);
   const [oracleLagMs, setOracleLagMs] = useState(500);
@@ -249,33 +279,7 @@ export default function Simulation() {
     }
   }, [flashLoanVolume, oracleLagMs, enableLlmAttacker, llmRounds, poolPrice, poolLiquidity, maxRows, results]);
 
-  // -- Derived chart data: Slippage Curve --
-  const slippageCurveData = useMemo(() => {
-    if (!results?.slippage_curve) return [];
-    return results.slippage_curve.map((pt) => ({
-      volume: pt.volume,
-      volumeLabel: `$${(pt.volume / 1e6).toFixed(1)}M`,
-      slippage: pt.slippage_pct * 100,
-    }));
-  }, [results]);
-
-  // -- Derived: Impermanent Loss from slippage curve + API IL value --
-  const impermanentLossData = useMemo(() => {
-    if (!results?.slippage_curve) return [];
-    const apiIl = results?.impermanent_loss_pct ?? 0;
-    const ilSign = results?.impermanent_loss_sign ?? "loss";
-    return results.slippage_curve.map((pt, idx, arr) => {
-      // scale IL proportionally across the curve — final point = actual API IL
-      const progress = (idx + 1) / arr.length;
-      // V3 concentrated IL grows quadratically with price deviation
-      const scaledIl = apiIl * Math.pow(progress, 1.5);
-      return {
-        volume: pt.volume,
-        volumeLabel: `$${(pt.volume / 1e6).toFixed(1)}M`,
-        il_pct: ilSign === "loss" ? -scaledIl : scaledIl,
-      };
-    });
-  }, [results]);
+  /* Chart data (slippage curve, IL) now computed only inside DetailedAnalysis */
 
   // -- Format helpers --
   const fmtVol = (v) => {
@@ -286,13 +290,17 @@ export default function Simulation() {
   };
 
   /* ═══════════════════════════════════════════════════════════════════
-     BFS contagion cascade animation — dramatic node-to-node trace
+     BFS contagion cascade animation — dramatic node-to-node failure
+     trace driven by simulation-derived statusMap.
+     Ported from Simulation.jsx.bak — uses Liquidated/At Risk status
+     instead of raw GNN thresholds for a more accurate failure
+     propagation visualization.
      ═══════════════════════════════════════════════════════════════════ */
   const startContagion = useCallback(() => {
     if (!topology || !results) return;
     if (contagionTimerRef.current) clearInterval(contagionTimerRef.current);
 
-    // Build adjacency from topology links
+    // Build adjacency from topology links (with edge info)
     const adj = new Map();
     const links = topology.links || topology.edges || [];
     for (const l of links) {
@@ -304,14 +312,14 @@ export default function Simulation() {
       adj.get(tgt).push({ neighbor: src, key: `${tgt}-${src}` });
     }
 
-    // Pick high-risk nodes as "affected" — nodes the attack would propagate through
+    // Collect all liquidated / at-risk node ids from the simulation statusMap
     const nodeArr = topology.nodes || [];
     const affected = new Set();
     for (const n of nodeArr) {
-      const risk = n.gnn_risk_score ?? n.risk_score ?? 0;
-      if (risk >= 0.4) affected.add(n.id);
+      const st = statusMap[n.id];
+      if (st === "Liquidated" || st === "At Risk") affected.add(n.id);
     }
-    // If no high-risk nodes, pick top 10 by risk as seeds
+    // Fallback: if statusMap is empty pick top 10 by risk as seeds
     if (affected.size === 0) {
       const sorted = [...nodeArr].sort((a, b) =>
         (b.gnn_risk_score ?? b.risk_score ?? 0) - (a.gnn_risk_score ?? a.risk_score ?? 0)
@@ -319,7 +327,7 @@ export default function Simulation() {
       for (let i = 0; i < Math.min(10, sorted.length); i++) affected.add(sorted[i].id);
     }
 
-    // Find the trigger — highest risk node that has edges
+    // Find the trigger — highest risk "Liquidated" node that has edges
     let trigger = null;
     let maxRisk = -1;
     for (const nid of affected) {
@@ -333,7 +341,9 @@ export default function Simulation() {
     if (trigger == null) trigger = nodeArr[0]?.id;
     if (trigger == null) return;
 
-    // BFS from trigger
+    // BFS from trigger through ALL nodes — traces contagion paths
+    // even through safe intermediaries, but only expands further through
+    // affected nodes (like the bak).
     const bfsOrder = [];
     const visited = new Set();
     let frontier = [{ nodeId: trigger, parentId: null, linkKey: null }];
@@ -356,16 +366,26 @@ export default function Simulation() {
       frontier = next;
     }
 
-    // Build animation steps — each affected node gets its own dramatic step
+    // Add any affected nodes unreachable from trigger
+    const unreached = [...affected].filter((id) => !visited.has(id));
+    for (const id of unreached) {
+      bfsOrder.push({ nodeId: id, parentId: null, linkKey: null });
+    }
+
+    // Build animation steps:
+    // Each affected node gets its own dramatic step.
+    // Safe intermediaries are batched in groups of 5.
     const steps = [];
     let safeBuffer = { nodes: [], links: [] };
 
     for (const entry of bfsOrder) {
       if (affected.has(entry.nodeId)) {
+        // Flush any safe buffer first (as background context)
         if (safeBuffer.nodes.length > 0) {
           steps.push({ ...safeBuffer });
           safeBuffer = { nodes: [], links: [] };
         }
+        // Each affected node gets its own step for dramatic reveal
         steps.push({ nodes: [entry.nodeId], links: entry.linkKey ? [entry.linkKey] : [] });
       } else {
         safeBuffer.nodes.push(entry.nodeId);
@@ -378,7 +398,7 @@ export default function Simulation() {
     }
     if (safeBuffer.nodes.length > 0) steps.push(safeBuffer);
 
-    // Cap total steps to 50
+    // Cap total steps to 50 (merge late steps)
     const MAX_STEPS = 50;
     if (steps.length > MAX_STEPS) {
       const merged = { nodes: [], links: [] };
@@ -403,11 +423,9 @@ export default function Simulation() {
     // Zoom into trigger
     if (graphRef.current) graphRef.current.focusNode(trigger, 180);
 
-    // Batch multiple BFS steps per tick to reduce the total number of
-    // React state updates (and thus 3D re-renders) which was causing
-    // the browser tab to crash on large topologies.
+    // Batch multiple BFS steps per tick for performance
     const STEPS_PER_TICK = 3;
-    const TICK_INTERVAL = 1800; // ms — slightly longer to compensate for batching
+    const TICK_INTERVAL = 1800;
 
     contagionTimerRef.current = setInterval(() => {
       if (stepIdx >= steps.length) {
@@ -441,7 +459,7 @@ export default function Simulation() {
 
       stepIdx = batchEnd;
     }, TICK_INTERVAL);
-  }, [topology, results]);
+  }, [topology, results, statusMap]);
 
   // Auto-start contagion when simulation results arrive
   useEffect(() => {
@@ -464,6 +482,7 @@ export default function Simulation() {
           <NetworkGraph3D
             ref={graphRef}
             graphData={topology}
+            statusMap={statusMap}
             contagionSet={contagionSet}
             contagionActive={contagionActive}
             contagionLinks={contagionLinks}
@@ -483,11 +502,15 @@ export default function Simulation() {
               <div className="text-text-muted uppercase tracking-wider font-bold mb-1">Contagion Cascade</div>
               <div className="flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-[#ff2a6d] inline-block" />
-                <span className="text-crisis-red">Affected (risk &ge; 0.4)</span>
+                <span className="text-crisis-red">Liquidated</span>
               </div>
               <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#3c3c50] inline-block" />
-                <span className="text-text-muted">Unaffected</span>
+                <span className="w-2.5 h-2.5 rounded-full bg-[#ff8c00] inline-block" />
+                <span className="text-amber-warn">At Risk</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#00e676] inline-block" />
+                <span className="text-text-muted">Safe</span>
               </div>
               <div className="flex items-center gap-2">
                 <span className="w-4 h-0.5 bg-[#ff2a6d] inline-block rounded" />
@@ -716,12 +739,12 @@ export default function Simulation() {
             transition={{ type: "spring", damping: 25 }}
             className="absolute bottom-4 left-88 right-4 z-20"
           >
-            <GlassPanel className="!p-0 overflow-hidden">
+            <GlassPanel className="!p-0 overflow-hidden max-h-[340px] overflow-y-auto scrollbar-thin">
               {/* Liquidation Alert Banner */}
               {results.liquidation_triggered && (
-                <div className="border-b border-crisis-red/30 px-4 py-2 flex items-center gap-2 bg-crisis-red/10">
-                  <AlertTriangle className="h-4 w-4 text-crisis-red" />
-                  <span className="text-xs font-[family-name:var(--font-mono)] text-crisis-red font-bold uppercase tracking-wider">
+                <div className="border-b border-crisis-red/30 px-4 py-1.5 flex items-center gap-2 bg-crisis-red/10">
+                  <AlertTriangle className="h-3.5 w-3.5 text-crisis-red" />
+                  <span className="text-[11px] font-[family-name:var(--font-mono)] text-crisis-red font-bold uppercase tracking-wider">
                     Liquidation Cascade Triggered
                   </span>
                   <span className="text-[10px] text-crisis-red/70 font-[family-name:var(--font-mono)]">
@@ -730,10 +753,11 @@ export default function Simulation() {
                 </div>
               )}
 
-              <div className="p-4 flex flex-col lg:flex-row gap-4">
-                {/* Core KPI: Time-to-Drain — prominently positioned */}
-                <div className="grid grid-cols-2 lg:grid-cols-6 gap-3 shrink-0">
-                  <div className={`col-span-2 lg:col-span-1 ${(results.time_to_drain ?? 0) < 5 ? 'ring-2 ring-amber-warn/60 animate-pulse rounded-xl' : ''}`}
+              {/* ── Row 1: Core KPIs + Cascade Badges + Actions ── */}
+              <div className="px-4 py-3 flex items-center gap-3 flex-wrap">
+                {/* 4 Core KPI cards */}
+                <div className="grid grid-cols-4 gap-2 flex-1 min-w-[400px]">
+                  <div className={(results.time_to_drain ?? 0) < 5 ? 'ring-1 ring-amber-warn/60 animate-pulse rounded-xl' : ''}
                        title="Time for attacker to drain pool to slippage threshold">
                     <MetricCard
                       label="⏱ Time to Drain"
@@ -772,391 +796,103 @@ export default function Simulation() {
                     suffix=""
                     color="text-amber-warn"
                   />
-                  <MetricCard
-                    label="Anomalies"
-                    value={(results.anomalies_count ?? 0).toLocaleString()}
-                    delta={prevResults ? ((results.anomalies_count ?? 0) - (prevResults.anomalies_count ?? 0)) : 0}
-                    reversed={true}
-                    prefix=""
-                    suffix=""
-                    color={(results.anomalies_count ?? 0) > 0 ? "text-crisis-red" : "text-stability-green"}
-                  />
-                  <MetricCard
-                    label="Bad Debt"
-                    value={`${(results.bad_debt_total ?? 0).toFixed(4)} ETH`}
-                    delta={prevResults ? ((results.bad_debt_total ?? 0) - (prevResults.bad_debt_total ?? 0)) : 0}
-                    reversed={true}
-                    prefix=""
-                    suffix=""
-                    color={(results.bad_debt_total ?? 0) > 0 ? "text-crisis-red" : "text-stability-green"}
-                  />
                 </div>
 
-                {/* Download Audit Report button */}
-                <div className="flex items-center">
+                {/* Cascade impact badges */}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {(results.contagion_cascades ?? 0) > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-crisis-red/10 border border-crisis-red/25 text-[10px] font-[family-name:var(--font-mono)] text-crisis-red font-bold" title="Cross-protocol contagion cascades">
+                      <Zap className="w-3 h-3" />{results.contagion_cascades} cascades
+                    </span>
+                  )}
+                  {(results.anomalies_count ?? 0) > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-amber-warn/10 border border-amber-warn/25 text-[10px] font-[family-name:var(--font-mono)] text-amber-warn font-bold" title="Detected anomalies">
+                      <AlertTriangle className="w-3 h-3" />{results.anomalies_count}
+                    </span>
+                  )}
+                  {(results.bad_debt_total ?? 0) > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-crisis-red/10 border border-crisis-red/25 text-[10px] font-[family-name:var(--font-mono)] text-crisis-red font-bold" title="Bad debt (socialized loss)">
+                      {(results.bad_debt_total).toFixed(4)} ETH
+                    </span>
+                  )}
+                </div>
+
+                {/* Actions: Audit PDF + Detailed Analysis */}
+                <div className="flex items-center gap-2 shrink-0 ml-auto">
                   <a
                     href={`${import.meta.env.VITE_API_URL ?? "http://localhost:8000"}/report/pdf`}
                     download="audit_report.pdf"
-                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-data-blue/20 hover:bg-data-blue/40 border border-data-blue/30 text-data-blue text-xs font-[family-name:var(--font-mono)] uppercase tracking-wider transition-colors whitespace-nowrap"
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-data-blue/15 hover:bg-data-blue/30 border border-data-blue/25 text-data-blue text-[10px] font-[family-name:var(--font-mono)] uppercase tracking-wider transition-colors whitespace-nowrap"
                     title="Download institutional audit report (PDF)"
                   >
-                    <FileText className="h-3.5 w-3.5" />
-                    Audit PDF
+                    <FileText className="h-3 w-3" />
+                    PDF
                   </a>
-                </div>
-
-                {/* Charts: Slippage Curve + Impermanent Loss */}
-                {slippageCurveData.length > 1 && (
-                  <div className="flex-1 flex gap-4 min-h-[120px]">
-                    {/* Slippage Curve */}
-                    <div className="flex-1">
-                      <p className="text-[10px] font-[family-name:var(--font-mono)] text-text-muted uppercase tracking-wider mb-1">
-                        Slippage Curve
-                      </p>
-                      <ResponsiveContainer width="100%" height={110}>
-                        <AreaChart data={slippageCurveData}>
-                          <defs>
-                            <linearGradient id="slipGrad" x1="0" y1="0" x2="0" y2="1">
-                              <stop offset="0%" stopColor="#ff2a6d" stopOpacity={0.35} />
-                              <stop offset="100%" stopColor="#ff2a6d" stopOpacity={0} />
-                            </linearGradient>
-                          </defs>
-                          <XAxis
-                            dataKey="volumeLabel"
-                            tick={{ fill: "#555566", fontSize: 9 }}
-                            axisLine={false}
-                            tickLine={false}
-                            interval="preserveStartEnd"
-                          />
-                          <YAxis
-                            tick={{ fill: "#555566", fontSize: 9 }}
-                            axisLine={false}
-                            tickLine={false}
-                            width={35}
-                            tickFormatter={(v) => `${v.toFixed(1)}%`}
-                          />
-                          <Tooltip
-                            contentStyle={{
-                              background: "rgba(13,13,20,0.95)",
-                              border: "1px solid rgba(255,255,255,0.1)",
-                              borderRadius: 8,
-                              fontSize: 11,
-                              fontFamily: "JetBrains Mono",
-                            }}
-                            labelStyle={{ color: "#888" }}
-                            formatter={(v) => [`${v.toFixed(3)}%`, "Slippage"]}
-                          />
-                          <Area
-                            type="monotone"
-                            dataKey="slippage"
-                            stroke="#ff2a6d"
-                            fill="url(#slipGrad)"
-                            strokeWidth={2}
-                            name="Slippage %"
-                          />
-                        </AreaChart>
-                      </ResponsiveContainer>
-                    </div>
-
-                    {/* Impermanent Loss */}
-                    <div className="flex-1">
-                      <p className="text-[10px] font-[family-name:var(--font-mono)] text-text-muted uppercase tracking-wider mb-1">
-                        Impermanent Loss
-                      </p>
-                      <ResponsiveContainer width="100%" height={110}>
-                        <AreaChart data={impermanentLossData}>
-                          <defs>
-                            <linearGradient id="ilGrad" x1="0" y1="0" x2="0" y2="1">
-                              <stop offset="0%" stopColor="#7c4dff" stopOpacity={0.35} />
-                              <stop offset="100%" stopColor="#7c4dff" stopOpacity={0} />
-                            </linearGradient>
-                          </defs>
-                          <XAxis
-                            dataKey="volumeLabel"
-                            tick={{ fill: "#555566", fontSize: 9 }}
-                            axisLine={false}
-                            tickLine={false}
-                            interval="preserveStartEnd"
-                          />
-                          <YAxis
-                            tick={{ fill: "#555566", fontSize: 9 }}
-                            axisLine={false}
-                            tickLine={false}
-                            width={35}
-                            tickFormatter={(v) => `${v < 0 ? "−" : ""}${Math.abs(v).toFixed(2)}%`}
-                          />
-                          <Tooltip
-                            contentStyle={{
-                              background: "rgba(13,13,20,0.95)",
-                              border: "1px solid rgba(255,255,255,0.1)",
-                              borderRadius: 8,
-                              fontSize: 11,
-                              fontFamily: "JetBrains Mono",
-                            }}
-                            labelStyle={{ color: "#888" }}
-                            formatter={(v) => [`${v < 0 ? "−" : ""}${Math.abs(v).toFixed(4)}%`, "IL"]}
-                          />
-                          <Area
-                            type="monotone"
-                            dataKey="il_pct"
-                            stroke="#7c4dff"
-                            fill="url(#ilGrad)"
-                            strokeWidth={2}
-                            name="Impermanent Loss %"
-                          />
-                        </AreaChart>
-                      </ResponsiveContainer>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Extra metrics row */}
-              <div className="px-4 pb-4 grid grid-cols-2 md:grid-cols-4 gap-3 text-xs font-[family-name:var(--font-mono)]">
-                <div className="p-2 rounded bg-white/[0.03] border border-white/[0.05]">
-                  <span className="block text-[10px] text-text-muted uppercase">Mean Slippage</span>
-                  <span className="block text-white font-bold">{(results.mean_slippage ?? 0).toFixed(3)}%</span>
-                </div>
-                <div className="p-2 rounded bg-white/[0.03] border border-white/[0.05]">
-                  <span className="block text-[10px] text-text-muted uppercase">Total Events</span>
-                  <span className="block text-white font-bold">{results.total_events ?? 0}</span>
-                </div>
-                <div className="p-2 rounded bg-white/[0.03] border border-white/[0.05]">
-                  <span className="block text-[10px] text-text-muted uppercase">Gas Used</span>
-                  <span className="block text-white font-bold">{(results.total_gas ?? 0).toLocaleString()}</span>
-                </div>
-                <div className="p-2 rounded bg-white/[0.03] border border-white/[0.05]">
-                  <span className="block text-[10px] text-text-muted uppercase">Sim Time</span>
-                  <span className="block text-white font-bold">{((results.layer1_seconds ?? 0) + (results.layer2_seconds ?? 0)).toFixed(2)}s</span>
+                  <button
+                    onClick={() => setDetailOpen(true)}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[10px] font-bold font-[family-name:var(--font-mono)] uppercase tracking-wider border border-neon-purple/30 bg-neon-purple/10 text-neon-purple hover:bg-neon-purple/20 transition-colors whitespace-nowrap"
+                  >
+                    <Settings className="h-3 w-3" />
+                    Detailed Analysis
+                  </button>
                 </div>
               </div>
 
-              {/* LLM Attacker Results */}
-              {results.llm_attacker_results && results.llm_attacker_results.length > 0 && (
-                <div className="px-4 pb-4">
-                  <div className="border-t border-border pt-3">
-                    <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-neon-purple uppercase tracking-wider mb-2">
-                      <Bot className="w-3 h-3" />
-                      Agentic AI Attacker Log
-                    </p>
-                    <div className="max-h-32 overflow-auto rounded-lg border border-border bg-void-panel p-2 space-y-1">
-                      {results.llm_attacker_results.map((round, i) => (
-                        <div key={i} className="flex items-start gap-2 text-[11px] font-[family-name:var(--font-mono)]">
-                          <span className="text-neon-purple shrink-0">R{i + 1}</span>
-                          <span className="text-text-secondary">
-                            {round.error
-                              ? <span className="text-amber-warn">{round.error}</span>
-                              : <>
-                                  <span className="text-white font-bold">{round.strategy || round.action || round.type || "Attack"}</span>
-                                  {round.profit != null && <span className="text-stability-green ml-1">{`+${Number(round.profit).toFixed(2)} profit`}</span>}
-                                  {round.slippage_pct != null && <span className="text-amber-warn ml-1">{`${Number(round.slippage_pct).toFixed(2)}% slip`}</span>}
-                                  {round.amount != null && <span className="text-text-muted ml-1">{`vol: ${Number(round.amount).toLocaleString()}`}</span>}
-                                  {round.details && <span className="text-text-muted ml-1">— {String(round.details).slice(0, 60)}</span>}
-                                  {!round.strategy && !round.action && !round.type && !round.profit && !round.amount &&
-                                    <span className="text-text-muted ml-1">{JSON.stringify(round).slice(0, 100)}</span>}
-                                </>
-                            }
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              )}
+              {/* ── Row 2: Predicted Failure Transactions ── */}
+              {(results.llm_attacker_results?.length > 0 || results.llm_agent_rounds?.length > 0) && (
+                <div className="px-4 pb-3 border-t border-border/50">
+                  <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-crisis-red uppercase tracking-wider pt-2 pb-1.5">
+                    <Zap className="w-3 h-3" />
+                    Predicted Transactions — Cascading Failure Amplifiers
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
 
-              {/* Dynamic Credit & Anomaly Scoring (Features 5 & 6) */}
-              {(results.anomalies?.length > 0 || Object.keys(results.credit_scores || {}).length > 0) && (
-                <div className="px-4 pb-4">
-                  <div className="border-t border-border pt-3 grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {/* Anomalies */}
-                    {results.anomalies?.length > 0 && (
+                    {/* AI Attacker Exploit TXNs */}
+                    {results.llm_attacker_results?.length > 0 && (
                       <div>
-                        <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-crisis-red uppercase tracking-wider mb-2">
-                          <AlertTriangle className="w-3 h-3" />
-                          Detected Anomalies
+                        <p className="text-[9px] font-[family-name:var(--font-mono)] text-neon-purple uppercase tracking-wider mb-1 flex items-center gap-1">
+                          <Bot className="w-2.5 h-2.5" />
+                          Agentic Attacker — {results.llm_attacker_results.length} exploits
                         </p>
-                        <div className="max-h-32 overflow-auto rounded-lg border border-border bg-void-panel p-2 space-y-1">
-                          {results.anomalies.map((anom, i) => (
-                            <div key={i} className="flex flex-col gap-0.5 text-[10px] font-[family-name:var(--font-mono)] border-b border-white/5 pb-1 mb-1 last:border-0 last:pb-0 last:mb-0">
-                              <span className="text-crisis-red font-bold uppercase">{anom.type || "ANOMALY"}</span>
-                              <span className="text-text-muted truncate">{anom.user}: {JSON.stringify(anom).slice(0, 80)}</span>
+                        <div className="max-h-[110px] overflow-auto rounded-lg border border-crisis-red/20 bg-crisis-red/[0.03] p-2 space-y-1 scrollbar-thin">
+                          {results.llm_attacker_results.map((round, i) => (
+                            <div key={i} className="flex items-start gap-2 text-[10px] font-[family-name:var(--font-mono)]">
+                              <span className="text-crisis-red shrink-0 font-bold">#{i + 1}</span>
+                              <span className="text-text-secondary flex-1 min-w-0">
+                                {round.error
+                                  ? <span className="text-amber-warn">{round.error}</span>
+                                  : <>
+                                      <span className="text-white font-bold">{round.strategy || round.action || round.type || "Exploit"}</span>
+                                      {round.slippage_pct != null && <span className="text-crisis-red ml-1">{`↑${Number(round.slippage_pct).toFixed(1)}% slip`}</span>}
+                                      {round.profit != null && <span className="text-stability-green ml-1">{`+${Number(round.profit).toFixed(2)}`}</span>}
+                                      {round.amount != null && <span className="text-text-muted ml-1">{`${Number(round.amount).toLocaleString()}`}</span>}
+                                    </>
+                                }
+                              </span>
                             </div>
                           ))}
                         </div>
                       </div>
                     )}
 
-                    {/* Credit Scores */}
-                    {(results.credit_scores?.profiles?.length > 0 || Object.keys(results.credit_scores || {}).length > 0) && (() => {
-                      const zkVerifiedSet = new Set(
-                        (results.zk_credit_proofs || []).filter(p => p.verified).map(p => p.address)
-                      );
-                      return (
+                    {/* LLM Institutional Agent Predicted Orders */}
+                    {results.llm_agent_rounds?.length > 0 && (
                       <div>
-                        <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-stability-green uppercase tracking-wider mb-2">
-                          <TrendingDown className="w-3 h-3" />
-                          Dynamic Credit Scores
-                          {results.zk_sbt_enabled && (
-                            <span className="ml-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-stability-green/10 border border-stability-green/30 text-stability-green text-[8px] font-bold">
-                              <ShieldCheck className="w-2.5 h-2.5" /> ZK-SBT
-                            </span>
-                          )}
-                          {results.credit_scores?.avg_score != null && (
-                            <span className="text-text-muted ml-auto">avg: {Math.round(results.credit_scores.avg_score)}</span>
-                          )}
+                        <p className="text-[9px] font-[family-name:var(--font-mono)] text-amber-warn uppercase tracking-wider mb-1 flex items-center gap-1">
+                          <Bot className="w-2.5 h-2.5" />
+                          Institutional Agent — {results.llm_agent_rounds.length} predicted orders
                         </p>
-                        <div className="max-h-32 overflow-auto rounded-lg border border-border bg-void-panel p-2 space-y-1">
-                          {(results.credit_scores?.profiles || Object.entries(results.credit_scores || {}).filter(([k]) => k !== "profiles" && k !== "tiers" && k !== "total_participants" && k !== "avg_score" && k !== "min_score" && k !== "max_score").map(([addr, s]) => ({ address: addr, score: typeof s === "object" ? s?.score ?? 0 : Number(s), tier: typeof s === "object" ? s?.tier ?? "?" : "?" }))).map((profile, i) => {
-                            const numScore = typeof profile === "object" ? (profile?.score ?? profile?.value ?? 0) : Number(profile);
-                            const address = profile?.address || `User ${i + 1}`;
-                            const tier = profile?.tier || "";
-                            const isZkVerified = zkVerifiedSet.has(address);
-                            return (
-                              <div key={i} className="flex justify-between items-center text-[10px] font-[family-name:var(--font-mono)] border-b border-white/5 pb-1 mb-1 last:border-0 last:pb-0 last:mb-0">
-                                <span className="text-text-secondary truncate pr-2 max-w-[140px]" title={address}>{address}</span>
-                                <span className="flex items-center gap-1">
-                                  {isZkVerified && (
-                                    <span className="inline-flex items-center gap-0.5 text-stability-green" title="ZK-Verified">
-                                      <ShieldCheck className="w-3 h-3" />
-                                    </span>
-                                  )}
-                                  {tier && <span className="text-text-muted px-1">{tier}</span>}
-                                  <span className={cn(
-                                    "font-bold",
-                                    numScore < 300 ? "text-crisis-red" : numScore > 700 ? "text-stability-green" : "text-amber-warn"
-                                  )}>{Math.round(numScore)}</span>
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                      );
-                    })()}
-
-                    {/* Interest Rate vs Utilization Chart */}
-                    {results.interest_snapshots?.length > 0 && (
-                      <div>
-                        <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-data-blue uppercase tracking-wider mb-2">
-                          <TrendingDown className="w-3 h-3" />
-                          Interest Rate vs Utilization
-                        </p>
-                        <ResponsiveContainer width="100%" height={160}>
-                          <ComposedChart data={results.interest_snapshots.map((snap, i) => ({
-                            step: snap.protocol || snap.asset || `Step ${i + 1}`,
-                            utilization: (Number(snap.utilization ?? snap.utilization_rate ?? 0) * 100),
-                            interestRate: (Number(snap.rate || snap.interest_rate || 0) * 100),
-                          }))}>
-                            <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
-                            <XAxis dataKey="step" tick={{ fill: "#555566", fontSize: 9 }} axisLine={false} tickLine={false} />
-                            <YAxis yAxisId="left" tickFormatter={(v) => `${v.toFixed(0)}%`} tick={{ fill: "#555566", fontSize: 9 }} axisLine={false} tickLine={false} width={35} />
-                            <YAxis yAxisId="right" orientation="right" tickFormatter={(v) => `${v.toFixed(1)}%`} tick={{ fill: "#555566", fontSize: 9 }} axisLine={false} tickLine={false} width={35} />
-                            <Tooltip
-                              contentStyle={{ background: "rgba(13,13,20,0.95)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 8, fontSize: 11, fontFamily: "JetBrains Mono" }}
-                              labelStyle={{ color: "#888" }}
-                            />
-                            <Legend wrapperStyle={{ fontSize: 9 }} />
-                            <Bar yAxisId="left" dataKey="utilization" fill="#05d5fa" name="Utilization %" radius={[3, 3, 0, 0]} opacity={0.6} />
-                            <Line yAxisId="right" type="monotone" dataKey="interestRate" stroke="#ff2a6d" name="Interest Rate %" strokeWidth={2} dot={false} />
-                          </ComposedChart>
-                        </ResponsiveContainer>
-                      </div>
-                    )}
-
-                    {/* New Simulation Features Summary */}
-                    {(results.contagion_cascades > 0 || results.jit_events > 0 || results.mev_share_rebates > 0) && (
-                      <div>
-                        <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-neon-purple uppercase tracking-wider mb-2">
-                          <Bot className="w-3 h-3" />
-                          Advanced Simulation Metrics
-                        </p>
-                        <div className="grid grid-cols-3 gap-2">
-                          {results.contagion_cascades > 0 && (
-                            <div className="rounded-lg border border-border bg-void-panel p-2 text-center">
-                              <div className="text-crisis-red font-bold text-xs">{results.contagion_cascades}</div>
-                              <div className="text-[9px] text-text-muted">Contagion Cascades</div>
-                            </div>
-                          )}
-                          {results.jit_events > 0 && (
-                            <div className="rounded-lg border border-border bg-void-panel p-2 text-center">
-                              <div className="text-stability-green font-bold text-xs">{results.jit_events}</div>
-                              <div className="text-[9px] text-text-muted">JIT Events</div>
-                            </div>
-                          )}
-                          {results.mev_share_rebates > 0 && (
-                            <div className="rounded-lg border border-border bg-void-panel p-2 text-center">
-                              <div className="text-amber-warn font-bold text-xs">{results.mev_share_rebates.toFixed(4)}</div>
-                              <div className="text-[9px] text-text-muted">MEV-Share Rebates</div>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Governance Attack Results */}
-                    {results.governance_attack_results?.length > 0 && (
-                      <div>
-                        <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-crisis-red uppercase tracking-wider mb-2">
-                          <Zap className="w-3 h-3" />
-                          Governance Attack Vectors
-                        </p>
-                        <div className="max-h-40 overflow-auto rounded-lg border border-border bg-void-panel p-2 space-y-2">
-                          {results.governance_attack_results.map((atk, i) => (
-                            <div key={i} className="border-b border-white/5 pb-2 mb-1 last:border-0 last:pb-0 last:mb-0">
-                              <div className="flex items-center gap-2 mb-1">
-                                <span className={cn(
-                                  "px-1.5 py-0.5 rounded text-[8px] font-bold uppercase",
-                                  atk.severity === "critical" ? "bg-crisis-red/20 text-crisis-red" : "bg-amber-warn/20 text-amber-warn"
-                                )}>{atk.severity}</span>
-                                <span className="text-[10px] text-white font-bold font-[family-name:var(--font-mono)]">{atk.attack_type?.replace(/_/g, " ")}</span>
-                              </div>
-                              <p className="text-[9px] text-text-muted leading-relaxed">{atk.description}</p>
-                              <div className="mt-1 flex flex-wrap gap-1.5 text-[8px] font-[family-name:var(--font-mono)]">
-                                <span className="bg-white/5 px-1 py-0.5 rounded text-text-muted">Outcome: <span className="text-white">{atk.proposal_outcome}</span></span>
-                                {atk.attack_cost_eth != null && <span className="bg-white/5 px-1 py-0.5 rounded text-text-muted">Cost: <span className="text-white">{atk.attack_cost_eth.toFixed(2)} ETH</span></span>}
-                              </div>
-                              {atk.mitigation_missing?.length > 0 && (
-                                <div className="mt-1 text-[8px] text-text-muted">
-                                  Missing: {atk.mitigation_missing.join(", ")}
-                                </div>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* L2 Sequencer Downtime */}
-                    {results.sequencer_downtime_events?.length > 0 && (
-                      <div>
-                        <p className="flex items-center gap-1.5 text-[10px] font-[family-name:var(--font-mono)] text-amber-warn uppercase tracking-wider mb-2">
-                          <AlertTriangle className="w-3 h-3" />
-                          L2 Sequencer Downtime
-                        </p>
-                        <div className="max-h-36 overflow-auto rounded-lg border border-border bg-void-panel p-2 space-y-2">
-                          {results.sequencer_downtime_events.map((evt, i) => (
-                            <div key={i} className="text-[10px] font-[family-name:var(--font-mono)] space-y-1">
-                              <div className="flex items-center gap-2">
-                                <span className={cn(
-                                  "px-1.5 py-0.5 rounded text-[8px] font-bold uppercase",
-                                  evt.severity === "critical" ? "bg-crisis-red/20 text-crisis-red" : "bg-amber-warn/20 text-amber-warn"
-                                )}>{evt.severity}</span>
-                                <span className="text-text-muted">Outage: <span className="text-white">{Math.round(evt.downtime_seconds / 60)}min</span></span>
-                              </div>
-                              <div className="grid grid-cols-2 gap-1.5 text-[9px]">
-                                <div className="bg-white/5 px-1.5 py-1 rounded">
-                                  <span className="text-text-muted">Queued TXs</span>
-                                  <span className="block text-white font-bold">{evt.queued_transactions}</span>
-                                </div>
-                                <div className="bg-white/5 px-1.5 py-1 rounded">
-                                  <span className="text-text-muted">Cascade Liquidations</span>
-                                  <span className="block text-crisis-red font-bold">{evt.cascade_liquidations}</span>
-                                </div>
-                                <div className="bg-white/5 px-1.5 py-1 rounded col-span-2">
-                                  <span className="text-text-muted">Est. Bad Debt (amplified)</span>
-                                  <span className="block text-crisis-red font-bold">{evt.estimated_bad_debt?.toFixed(6)} ETH</span>
-                                </div>
-                              </div>
+                        <div className="max-h-[110px] overflow-auto rounded-lg border border-amber-warn/20 bg-amber-warn/[0.03] p-2 space-y-1 scrollbar-thin">
+                          {results.llm_agent_rounds.map((round, i) => (
+                            <div key={i} className="flex items-start gap-2 text-[10px] font-[family-name:var(--font-mono)]">
+                              <span className="text-amber-warn shrink-0 font-bold">R{round.round ?? i + 1}</span>
+                              <span className="text-text-secondary flex-1 min-w-0">
+                                <span className="text-white font-bold">{round.action || round.strategy || "Order"}</span>
+                                {round.order_amount != null && <span className="text-crisis-red ml-1">{`${Number(round.order_amount).toLocaleString()}`}</span>}
+                                {round.zero_for_one != null && <span className="text-text-muted ml-1">{round.zero_for_one ? "sell" : "buy"}</span>}
+                                {round.size_pct != null && <span className="text-text-muted ml-1">{`${(Number(round.size_pct) * 100).toFixed(0)}% size`}</span>}
+                                {round.reasoning && <span className="text-text-muted ml-1 truncate">— {String(round.reasoning).slice(0, 50)}</span>}
+                              </span>
                             </div>
                           ))}
                         </div>
@@ -1166,16 +902,6 @@ export default function Simulation() {
                   </div>
                 </div>
               )}
-
-              {/* Detailed Analysis button */}
-              <div className="border-t border-border px-4 py-2 flex justify-end">
-                <button
-                  onClick={() => setDetailOpen(true)}
-                  className="px-3 py-1.5 rounded-lg text-[10px] font-bold font-[family-name:var(--font-mono)] uppercase tracking-wider border border-neon-purple/30 bg-neon-purple/10 text-neon-purple hover:bg-neon-purple/20 transition-colors"
-                >
-                  View Detailed Analysis
-                </button>
-              </div>
             </GlassPanel>
           </motion.div>
         )}

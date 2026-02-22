@@ -826,6 +826,17 @@ def _run_crash_batch(
             bad_debt_amt = 0.0  # socialized loss when liquidation is unprofitable
 
             if health < COLLATERAL_FACTOR_SCALED:
+                # snapshot position BEFORE liquidation for bad-debt calc
+                try:
+                    pre_pos = web3_client.get_position(w3, pool_contract, victim_addr)
+                    pre_debt_eth = float(pre_pos["debt"]) / 1e18
+                    pre_coll_eth = float(pre_pos["collateral"]) / 1e18
+                    # collateral value at crashed oracle price
+                    pre_coll_value = pre_coll_eth * (new_oracle_price / 1e18)
+                except Exception:
+                    pre_debt_eth = 0.0
+                    pre_coll_value = 0.0
+
                 try:
                     receipt = web3_client.liquidate(
                         w3, pool_contract, liquidator_key, victim_addr,
@@ -842,20 +853,28 @@ def _run_crash_batch(
                     # bad debt: if tx reverted or seized collateral < debt repaid
                     if not liquidated:
                         # revert → entire debt becomes bad debt
-                        bad_debt_amt = float(breach.get("amount", 0))
+                        bad_debt_amt = pre_debt_eth if pre_debt_eth > 0 else float(breach.get("amount", 0))
                     else:
                         seized_eth = float(liq_event.get("collateral_seized", 0)) / 1e18
                         repaid_eth = float(liq_event.get("debt_repaid", 0)) / 1e18
                         gas_cost_eth = float(gas_used) * 1e-9  # rough estimate
-                        shortfall = repaid_eth - seized_eth + gas_cost_eth
-                        if shortfall > 0:
-                            bad_debt_amt = shortfall
+
+                        if liq_event.get("full", True):
+                            # full liquidation: bad debt = debt - collateral value at crashed price
+                            # (protocol absorbs loss when collateral < debt)
+                            if pre_debt_eth > pre_coll_value and pre_debt_eth > 0:
+                                bad_debt_amt = pre_debt_eth - pre_coll_value + gas_cost_eth
+                        else:
+                            # partial: shortfall = debt repaid - collateral seized value
+                            seized_value = seized_eth * (new_oracle_price / 1e18)
+                            if repaid_eth > seized_value:
+                                bad_debt_amt = repaid_eth - seized_value + gas_cost_eth
                 except Exception as exc:
                     LOG.warning("layer 2 [batch %d]: liquidation tx failed — %s",
                                 batch_idx, exc)
                     liq_event = {"full": True, "collateral_seized": 0, "debt_repaid": 0}
                     # failed liquidation → entire position is bad debt
-                    bad_debt_amt = float(breach.get("amount", 0))
+                    bad_debt_amt = pre_debt_eth if pre_debt_eth > 0 else float(breach.get("amount", 0))
 
             time_to_drain = time.perf_counter() - t0
 
