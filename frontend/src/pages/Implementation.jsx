@@ -405,6 +405,73 @@ pub struct AMMPool {
             </GlassPanel>
           </div>
         </section>
+        <section>
+          <SectionHeader
+            icon={GitBranch}
+            title="Layer 2.2: GNN Contagion Modeling"
+            subtitle="Predicting systemic risk cascades through the DeFi inter-protocol graph."
+          />
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            <GlassPanel className="lg:col-span-2 space-y-6">
+              <p className="text-text-secondary text-sm">
+                We model DeFi as a directed graph $G=(V, E)$ where protocols are nodes and
+                liquidity channels (shared collateral) are edges. A <TechBadge>PNAConv</TechBadge>
+                Graph Neural Network identifies latent risk propagation patterns.
+              </p>
+              <div className="bg-[#0d1117] p-6 rounded-lg border border-white/5 font-mono text-xs flex justify-center py-10">
+                <Tex display>{"Risk_{i,t} = \\sigma(W \\cdot \\text{AGG}_{j \\in \\mathcal{N}(i)} (S_{j,t} \\cdot E_{ji}))"}</Tex>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="p-4 bg-white/5 border border-white/10 rounded-lg">
+                  <div className="text-xs font-bold text-white mb-2 underline decoration-data-blue decoration-2 underline-offset-4">Topological Features</div>
+                  <ul className="text-[10px] text-text-muted space-y-1">
+                    <li>• Node Centrality & Cluster Coefficients</li>
+                    <li>• Protocol TVL & Liquidity Concentration</li>
+                    <li>• Inter-protocol Debt Obligations</li>
+                  </ul>
+                </div>
+                <div className="p-4 bg-white/5 border border-white/10 rounded-lg">
+                  <div className="text-xs font-bold text-white mb-2 underline decoration-stability-green decoration-2 underline-offset-4">Model Performance</div>
+                  <ul className="text-[10px] text-text-muted space-y-1">
+                    <li>• ROC-AUC: <span className="text-stability-green">{statsData.roc_auc}</span></li>
+                    <li>• SMOTE Class Balancing (k=3)</li>
+                    <li>• 5-Layer Deep PNAConv Architecture</li>
+                  </ul>
+                </div>
+              </div>
+            </GlassPanel>
+
+            <GlassPanel title="Protocol Risk Ranking" className="relative group">
+              <div className="space-y-4 mt-6">
+                {[
+                  { name: "Lido", score: 0.94, cat: "Asset Management" },
+                  { name: "Aave", score: 0.81, cat: "Lending" },
+                  { name: "Curve", score: 0.76, cat: "AMM" },
+                  { name: "MakerDAO", score: 0.62, cat: "Stablecoin" },
+                ].map((protocol) => (
+                  <div key={protocol.name} className="space-y-1.5">
+                    <div className="flex justify-between text-[10px] font-mono">
+                      <span className="text-white">{protocol.name}</span>
+                      <span className="text-text-muted uppercase tracking-widest">{protocol.cat}</span>
+                    </div>
+                    <div className="h-1.5 w-full bg-white/5 rounded-full overflow-hidden">
+                      <motion.div
+                        initial={{ width: 0 }}
+                        animate={{ width: `${protocol.score * 100}%` }}
+                        transition={{ duration: 1, ease: "easeOut" }}
+                        className="h-full bg-gradient-to-r from-data-blue to-stability-green"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="mt-8 p-3 rounded bg-crisis-red/5 border border-crisis-red/10 text-[10px] text-text-muted italic">
+                *Scores represent the probability of insolvency under a -20% global collateral shock.
+              </div>
+            </GlassPanel>
+          </div>
+        </section>
 
         {/* Layer 3: Simulation Engine */}
         <section className="mb-24">
@@ -492,75 +559,6 @@ curve = pool.liquidity_depth_curve(n_points=200, max_frac=0.5)
                 </div>
               </div>
             </div>
-          </div>
-        </section>
-
-        {/* Layer 2: Contagion GNN */}
-        <section>
-          <SectionHeader
-            icon={GitBranch}
-            title="Layer 2.2: GNN Contagion Modeling"
-            subtitle="Predicting systemic risk cascades through the DeFi inter-protocol graph."
-          />
-
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-            <GlassPanel className="lg:col-span-2 space-y-6">
-              <p className="text-text-secondary text-sm">
-                We model DeFi as a directed graph $G=(V, E)$ where protocols are nodes and
-                liquidity channels (shared collateral) are edges. A <TechBadge>PNAConv</TechBadge>
-                Graph Neural Network identifies latent risk propagation patterns.
-              </p>
-              <div className="bg-[#0d1117] p-6 rounded-lg border border-white/5 font-mono text-xs flex justify-center py-10">
-                <Tex display>{"Risk_{i,t} = \\sigma(W \\cdot \\text{AGG}_{j \\in \\mathcal{N}(i)} (S_{j,t} \\cdot E_{ji}))"}</Tex>
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div className="p-4 bg-white/5 border border-white/10 rounded-lg">
-                  <div className="text-xs font-bold text-white mb-2 underline decoration-data-blue decoration-2 underline-offset-4">Topological Features</div>
-                  <ul className="text-[10px] text-text-muted space-y-1">
-                    <li>• Node Centrality & Cluster Coefficients</li>
-                    <li>• Protocol TVL & Liquidity Concentration</li>
-                    <li>• Inter-protocol Debt Obligations</li>
-                  </ul>
-                </div>
-                <div className="p-4 bg-white/5 border border-white/10 rounded-lg">
-                  <div className="text-xs font-bold text-white mb-2 underline decoration-stability-green decoration-2 underline-offset-4">Model Performance</div>
-                  <ul className="text-[10px] text-text-muted space-y-1">
-                    <li>• ROC-AUC: <span className="text-stability-green">{statsData.roc_auc}</span></li>
-                    <li>• SMOTE Class Balancing (k=3)</li>
-                    <li>• 5-Layer Deep PNAConv Architecture</li>
-                  </ul>
-                </div>
-              </div>
-            </GlassPanel>
-
-            <GlassPanel title="Protocol Risk Ranking" className="relative group">
-              <div className="space-y-4 mt-6">
-                {[
-                  { name: "Lido", score: 0.94, cat: "Asset Management" },
-                  { name: "Aave", score: 0.81, cat: "Lending" },
-                  { name: "Curve", score: 0.76, cat: "AMM" },
-                  { name: "MakerDAO", score: 0.62, cat: "Stablecoin" },
-                ].map((protocol) => (
-                  <div key={protocol.name} className="space-y-1.5">
-                    <div className="flex justify-between text-[10px] font-mono">
-                      <span className="text-white">{protocol.name}</span>
-                      <span className="text-text-muted uppercase tracking-widest">{protocol.cat}</span>
-                    </div>
-                    <div className="h-1.5 w-full bg-white/5 rounded-full overflow-hidden">
-                      <motion.div
-                        initial={{ width: 0 }}
-                        animate={{ width: `${protocol.score * 100}%` }}
-                        transition={{ duration: 1, ease: "easeOut" }}
-                        className="h-full bg-gradient-to-r from-data-blue to-stability-green"
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-              <div className="mt-8 p-3 rounded bg-crisis-red/5 border border-crisis-red/10 text-[10px] text-text-muted italic">
-                *Scores represent the probability of insolvency under a -20% global collateral shock.
-              </div>
-            </GlassPanel>
           </div>
         </section>
 
@@ -868,91 +866,6 @@ curve = pool.liquidity_depth_curve(n_points=200, max_frac=0.5)
             </p>
           </div>
         </section>
-
-        <section className="mb-24">
-          <SectionHeader
-            icon={Network}
-            title="Cross-Protocol Contagion & Reports"
-            subtitle="Contagion cascading, AI reports, and the full API surface."
-          />
-
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-            <GlassPanel className="space-y-4">
-              <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                <Network className="w-4 h-4 text-crisis-red" />
-                Contagion Cascading
-              </h3>
-              <p className="text-text-secondary text-sm leading-relaxed">
-                When a breach occurs, slippage is amplified across contagion edges
-                from network_map.json:
-              </p>
-              <div className="py-2 overflow-x-auto">
-                <Tex display>
-                  {"S_{\\text{eff}} = S_{\\text{base}} \\times (1 + w_{\\max})"}
-                </Tex>
-              </div>
-              <p className="text-text-muted text-xs">
-                Additional features: L2 sequencer downtime, governance attack modelling,
-                bad debt / socialized loss tracking, JIT liquidity + MEV-Share rebates.
-              </p>
-            </GlassPanel>
-
-            <GlassPanel className="space-y-4">
-              <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                <FileText className="w-4 h-4 text-stability-green" />
-                AI Audit Reports
-              </h3>
-              <p className="text-text-secondary text-sm leading-relaxed">
-                Themed PDF report generator with 11 sections, LLM-powered
-                AI Insight commentary, and companion Markdown. Covers executive summary,
-                flash loan analysis, GNN results, credit scores, fraud alerts, ZK proofs,
-                agent logs, and recommendations.
-              </p>
-            </GlassPanel>
-
-            <GlassPanel className="space-y-4">
-              <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                <MessageSquare className="w-4 h-4 text-data-blue" />
-                AI Chat + API
-              </h3>
-              <p className="text-text-secondary text-sm leading-relaxed mb-3">
-                LLM-powered chat assistant contextualises simulation results. Full API surface:
-              </p>
-              <div className="space-y-1 text-[10px] font-mono text-text-muted">
-                {[
-                  "POST /simulate",
-                  "POST /chat",
-                  "GET  /topology",
-                  "GET  /topology/{id}/explain",
-                  "GET  /fraud/summary",
-                  "GET  /credit/summary",
-                  "GET  /credit/{addr}",
-                  "GET  /credit/{addr}/zk-proof",
-                  "GET  /report/pdf",
-                  "GET  /health",
-                ].map((route) => (
-                  <div key={route} className="p-1.5 bg-white/5 rounded border border-white/5">
-                    {route}
-                  </div>
-                ))}
-              </div>
-            </GlassPanel>
-          </div>
-        </section>
-
-        {/* Footer / Stats */}
-        <div className="border-t border-white/10 pt-16 mt-16 text-center">
-          <div className="inline-flex items-center gap-2 text-text-muted mb-4">
-            <Code className="w-4 h-4" />
-            <span className="text-sm font-mono">
-              Engine Build: {topology?.node_count ?? "4,500+"} Protocols / {topology?.edge_count ?? "15,000+"} Edges
-            </span>
-          </div>
-          <p className="text-text-secondary max-w-2xl mx-auto">
-            Rust-eze DeFi Risk &amp; Liquidity Simulation Lab <br />
-            Stack: React (Vite) &bull; Python (FastAPI) &bull; Rust (PyO3 + Polars) &bull; PyTorch (GAT) &bull; Solidity (Foundry/Anvil) &bull; Circom/snarkjs (ZK) &bull; MLflow &bull; fpdf2 &bull; litellm/Groq &bull; Polars &bull; KaTeX
-          </p>
-        </div>
       </div>
     </div>
   );

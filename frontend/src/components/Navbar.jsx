@@ -99,7 +99,7 @@ export default function Navbar() {
 
 
         {/* Theme toggle + Mobile toggle */}
-        <div className="flex items-center gap-2">
+        {/* <div className="flex items-center gap-2">
           <ThemeToggle />
           <button
             className="md:hidden p-2 text-text-secondary"
@@ -107,7 +107,7 @@ export default function Navbar() {
           >
             {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
           </button>
-        </div>
+        </div> */}
       </nav>
 
       {/* Mobile menu */}
