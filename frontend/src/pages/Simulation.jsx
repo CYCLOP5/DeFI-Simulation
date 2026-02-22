@@ -777,14 +777,20 @@ export default function Simulation() {
               )}
 
               <div className="px-4 py-3 flex items-center gap-3 flex-wrap">
-                <div className="grid grid-cols-4 gap-2 flex-1 min-w-[400px]">
-                  <MetricCard
-                    label="⏱ Time to Drain"
-                    value={`${(results.time_to_drain ?? 0).toFixed(1)}s`}
-                    delta={prevResults ? (results.time_to_drain - (prevResults.time_to_drain ?? 0)) : 0}
-                    reversed={true}
-                    color={(results.time_to_drain ?? 0) < 5 ? "text-crisis-red" : "text-data-blue"}
-                  />
+                {/* 4 Core KPI cards */}
+                <div className="grid grid-cols-5 gap-2 flex-1 min-w-[500px]">
+                  <div className={(results.time_to_drain ?? 0) < 5 ? 'ring-1 ring-amber-warn/60 animate-pulse rounded-xl' : ''}
+                       title="Time for attacker to drain pool to slippage threshold">
+                    <MetricCard
+                      label="⏱ Time to Drain"
+                      value={`${(results.time_to_drain ?? 0).toFixed(1)}s`}
+                      delta={prevResults ? (results.time_to_drain - (prevResults.time_to_drain ?? 0)) : 0}
+                      reversed={true}
+                      prefix=""
+                      suffix=""
+                      color={(results.time_to_drain ?? 0) < 5 ? "text-crisis-red" : "text-data-blue"}
+                    />
+                  </div>
                   <MetricCard
                     label="Max Slippage"
                     value={`${(results.max_slippage ?? 0).toFixed(2)}%`}
@@ -805,6 +811,20 @@ export default function Simulation() {
                     delta={prevResults ? (results.total_breaches - (prevResults.total_breaches ?? 0)) : 0}
                     reversed={true}
                     color="text-amber-warn"
+                  />
+                  <MetricCard
+                    label="\uD83D\uDCB8 Value Lost"
+                    value={(() => {
+                      const v = results.total_value_lost ?? 0;
+                      if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`;
+                      if (v >= 1_000) return `$${(v / 1_000).toFixed(1)}K`;
+                      return `$${v.toFixed(2)}`;
+                    })()}
+                    delta={prevResults ? (results.total_value_lost - (prevResults.total_value_lost ?? 0)) : 0}
+                    reversed={true}
+                    prefix=""
+                    suffix=""
+                    color={(results.total_value_lost ?? 0) > 0 ? "text-crisis-red" : "text-stability-green"}
                   />
                 </div>
 
@@ -846,11 +866,20 @@ export default function Simulation() {
                         </p>
                         <div className="max-h-[110px] overflow-auto rounded-lg border border-crisis-red/20 bg-crisis-red/[0.03] p-2 space-y-1 scrollbar-thin">
                           {results.llm_attacker_results.map((round, i) => (
-                            <div key={i} className="flex items-start gap-2 text-[10px] font-mono">
-                              <span className="text-crisis-red shrink-0 font-bold">#{i + 1}</span>
+                            <div key={i} className="flex items-start gap-2 text-[10px] font-[family-name:var(--font-mono)]">
+                              <span className="text-crisis-red shrink-0 font-bold">#{round.round ?? i + 1}</span>
                               <span className="text-text-secondary flex-1 min-w-0">
-                                <span className="text-white font-bold">{round.strategy || round.action || "Exploit"}</span>
-                                {round.slippage_pct != null && <span className="text-crisis-red ml-1">{`↑${Number(round.slippage_pct).toFixed(1)}% slip`}</span>}
+                                {round.error
+                                  ? <span className="text-amber-warn">{round.error}</span>
+                                  : <>
+                                      <span className={`font-bold ${round.liquidated ? "text-crisis-red" : "text-white"}`}>
+                                        {round.liquidated ? "EXPLOITED" : round.breach ? "BREACH" : "BLOCKED"}
+                                      </span>
+                                      {round.slippage_pct != null && <span className="text-crisis-red ml-1">{`↑${Number(round.slippage_pct).toFixed(1)}%`}</span>}
+                                      {round.loan_amount != null && <span className="text-amber-warn ml-1">{`$${Number(round.loan_amount) >= 1e9 ? (Number(round.loan_amount)/1e9).toFixed(1) + "B" : (Number(round.loan_amount)/1e6).toFixed(0) + "M"}`}</span>}
+                                      {round.gas_used != null && round.gas_used > 0 && <span className="text-text-muted ml-1">{`${Number(round.gas_used).toLocaleString()} gas`}</span>}
+                                    </>
+                                }
                               </span>
                             </div>
                           ))}

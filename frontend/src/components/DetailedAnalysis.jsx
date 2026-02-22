@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
   X,
   TrendingDown,
+  TrendingUp,
   AlertTriangle,
   BarChart3,
   Shield,
@@ -20,6 +21,10 @@ import {
   Wifi,
   WifiOff,
   Cpu,
+  Fuel,
+  Clock,
+  Database,
+  Tag,
 } from "lucide-react";
 import GlassPanel from "./GlassPanel";
 import { cn, formatUSD } from "../lib/utils";
@@ -143,6 +148,24 @@ function DeFiDetail({ results }) {
 
   return (
     <>
+      {/* ── Scenario Config Banner ── */}
+      <div className="glass rounded-xl px-4 py-2.5 mb-4 flex items-center gap-4 flex-wrap text-[11px] font-[family-name:var(--font-mono)] border border-border/30">
+        <span className="flex items-center gap-1.5 text-neon-purple">
+          <Tag className="w-3 h-3" />
+          <span className="uppercase font-bold tracking-wider">{(results.attack_type ?? "default").replace(/_/g, " ")}</span>
+        </span>
+        <span className="text-text-muted">Threshold: <span className="text-amber-warn font-bold">{(results.slippage_threshold ?? 15).toFixed(1)}%</span></span>
+        {results.layer1_seconds != null && (
+          <span className="text-text-muted">L1: <span className="text-data-blue">{results.layer1_seconds.toFixed(2)}s</span></span>
+        )}
+        {results.layer2_seconds != null && (
+          <span className="text-text-muted">L2: <span className="text-data-blue">{results.layer2_seconds.toFixed(2)}s</span></span>
+        )}
+        {results.aave_events_ingested > 0 && (
+          <span className="text-text-muted">Aave: <span className="text-stability-green">{results.aave_events_ingested.toLocaleString()} events</span></span>
+        )}
+      </div>
+
       {/* ── Key Metrics ── */}
       <Section title="Simulation Summary" icon={BarChart3} defaultOpen={true}>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -154,6 +177,7 @@ function DeFiDetail({ results }) {
           <StatCard label="Time-to-Drain" value={`${(results.time_to_drain ?? 0).toFixed(1)}s`} icon={TrendingDown} color="text-amber-warn" />
           <StatCard label="Total Gas" value={(results.total_gas ?? 0).toLocaleString()} icon={Flame} color="text-text-secondary" />
           <StatCard label="IL (V3)" value={`${(results.impermanent_loss_sign ?? "loss") === "loss" ? "−" : ""}${(results.impermanent_loss_pct ?? 0).toFixed(4)}%`} icon={TrendingDown} color="text-neon-purple" />
+          <StatCard label="Total Value Lost" value={(() => { const v = results.total_value_lost ?? 0; if (v >= 1e6) return `$${(v/1e6).toFixed(2)}M`; if (v >= 1e3) return `$${(v/1e3).toFixed(1)}K`; return `$${v.toFixed(2)}`; })()} icon={DollarSign} color="text-crisis-red" />
         </div>
 
         {/* Advanced metrics row */}
@@ -177,6 +201,33 @@ function DeFiDetail({ results }) {
             <StatCard label="Anomalies" value={results.anomalies_count} icon={AlertTriangle} color="text-amber-warn" />
           )}
         </div>
+
+        {/* Aave data provenance */}
+        {results.aave_events_ingested > 0 && results.aave_event_breakdown && (
+          <div className="mt-3 glass rounded-lg p-3">
+            <p className="text-[10px] font-[family-name:var(--font-mono)] text-text-muted uppercase tracking-wider mb-2 flex items-center gap-1.5">
+              <Database className="w-3 h-3" /> Historical Data Ingested
+            </p>
+            <div className="flex items-center gap-3 flex-wrap text-[11px] font-[family-name:var(--font-mono)]">
+              <span className="text-stability-green font-bold">{results.aave_events_ingested.toLocaleString()} total Aave events</span>
+              {Object.entries(results.aave_event_breakdown).map(([cat, count]) => (
+                <span key={cat} className="text-text-secondary">
+                  {cat}: <span className="text-text-primary">{count.toLocaleString()}</span>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Performance timing */}
+        {(results.layer1_seconds > 0 || results.layer2_seconds > 0) && (
+          <div className="mt-3 flex items-center gap-4 text-[10px] font-[family-name:var(--font-mono)] text-text-muted">
+            <Clock className="w-3 h-3 shrink-0" />
+            {results.layer1_seconds > 0 && <span>Layer 1 (wind tunnel): <span className="text-data-blue">{results.layer1_seconds.toFixed(2)}s</span></span>}
+            {results.layer2_seconds > 0 && <span>Layer 2 (on-chain): <span className="text-data-blue">{results.layer2_seconds.toFixed(2)}s</span></span>}
+            <span>Total: <span className="text-text-primary">{((results.layer1_seconds ?? 0) + (results.layer2_seconds ?? 0)).toFixed(2)}s</span></span>
+          </div>
+        )}
       </Section>
 
       {/* ── Slippage Curve ── */}
@@ -293,24 +344,79 @@ function DeFiDetail({ results }) {
       )}
 
       {/* ── LLM Attacker Rounds ── */}
-      {llmRounds.length > 0 && (
-        <Section title="LLM Attacker — Round-by-Round" icon={Flame} defaultOpen={false}>
-          <div className="space-y-2 max-h-96 overflow-auto scrollbar-thin">
+      {llmRounds.length > 0 && (() => {
+        const successRounds = llmRounds.filter(r => r.liquidated && !r.error);
+        const totalCapital = llmRounds.reduce((s, r) => s + (r.loan_amount ?? 0), 0);
+        const avgSlippage = llmRounds.filter(r => r.slippage_pct != null).reduce((s, r, _, a) => s + r.slippage_pct / a.length, 0);
+        const totalGas = llmRounds.reduce((s, r) => s + (r.gas_used ?? 0), 0);
+        const maxSlip = Math.max(...llmRounds.map(r => r.max_slippage ?? 0));
+        return (
+        <Section title="Agentic AI Attacker — Round-by-Round" icon={Flame} defaultOpen={false}>
+          {/* aggregate summary */}
+          <div className="glass rounded-xl p-4 mb-4 border border-crisis-red/20">
+            <p className="text-[10px] font-[family-name:var(--font-mono)] text-crisis-red uppercase tracking-wider mb-3 flex items-center gap-1.5">
+              <Zap className="w-3 h-3" /> Attack Campaign Summary
+            </p>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <StatCard label="Rounds" value={`${llmRounds.length}`} icon={BarChart3} color="text-neon-purple" />
+              <StatCard label="Successful Exploits" value={`${successRounds.length}/${llmRounds.length}`} icon={Flame} color="text-crisis-red" />
+              <StatCard label="Total Capital Deployed" value={totalCapital >= 1e9 ? `$${(totalCapital / 1e9).toFixed(2)}B` : `$${(totalCapital / 1e6).toFixed(1)}M`} icon={DollarSign} color="text-amber-warn" />
+              <StatCard label="Avg Slippage" value={`${avgSlippage.toFixed(2)}%`} icon={TrendingUp} color="text-crisis-red" />
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-3 mt-3">
+              <StatCard label="Max Slippage Induced" value={`${maxSlip.toFixed(2)}%`} icon={TrendingUp} color="text-crisis-red" />
+              <StatCard label="Total Gas Burned" value={totalGas.toLocaleString()} icon={Fuel} color="text-text-muted" />
+              <StatCard label="Success Rate" value={`${((successRounds.length / Math.max(llmRounds.length, 1)) * 100).toFixed(0)}%`} icon={Shield} color={successRounds.length === llmRounds.length ? "text-crisis-red" : "text-stability-green"} />
+            </div>
+          </div>
+
+          {/* per-round cards */}
+          <div className="space-y-2 max-h-[500px] overflow-auto scrollbar-thin">
             {llmRounds.map((round, i) => (
-              <div key={i} className="glass rounded-lg p-3 text-[11px] font-[family-name:var(--font-mono)]">
+              <div key={i} className={cn(
+                "glass rounded-lg p-3 text-[11px] font-[family-name:var(--font-mono)] border-l-2",
+                round.error ? "border-l-amber-warn/50" : round.liquidated ? "border-l-crisis-red" : "border-l-text-muted/30"
+              )}>
                 <div className="flex items-start gap-2">
-                  <span className="text-neon-purple font-bold shrink-0">R{i + 1}</span>
+                  <span className="text-neon-purple font-bold shrink-0 w-7">R{round.round ?? i + 1}</span>
                   {round.error ? (
                     <span className="text-amber-warn">{round.error}</span>
                   ) : (
-                    <div className="space-y-1">
+                    <div className="space-y-1.5 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-white font-bold">{round.strategy || round.action || round.type || "Attack"}</span>
-                        {round.profit != null && <span className="text-stability-green">+{Number(round.profit).toFixed(2)} profit</span>}
-                        {round.slippage_pct != null && <span className="text-amber-warn">{Number(round.slippage_pct).toFixed(2)}% slip</span>}
-                        {round.amount != null && <span className="text-text-muted">vol: {Number(round.amount).toLocaleString()}</span>}
+                        <span className={cn(
+                          "px-1.5 py-0.5 rounded text-[9px] font-bold uppercase",
+                          round.liquidated ? "bg-crisis-red/20 text-crisis-red" : "bg-text-muted/20 text-text-muted"
+                        )}>
+                          {round.liquidated ? "EXPLOITED" : round.breach ? "BREACH" : "BLOCKED"}
+                        </span>
+                        {round.payload?.target_token && (
+                          <span className="text-data-blue">{round.payload.target_token}</span>
+                        )}
+                        {round.slippage_pct != null && (
+                          <span className="text-crisis-red font-bold">↑{Number(round.slippage_pct).toFixed(2)}% slippage</span>
+                        )}
                       </div>
-                      {round.details && <p className="text-text-muted">{String(round.details).slice(0, 200)}</p>}
+                      <div className="flex items-center gap-3 flex-wrap text-text-secondary">
+                        {round.loan_amount != null && (
+                          <span>Loan: <span className="text-amber-warn">${Number(round.loan_amount) >= 1e9 ? `${(Number(round.loan_amount) / 1e9).toFixed(2)}B` : `${(Number(round.loan_amount) / 1e6).toFixed(1)}M`}</span></span>
+                        )}
+                        {round.max_slippage != null && (
+                          <span>Max slip: <span className="text-crisis-red">{Number(round.max_slippage).toFixed(2)}%</span></span>
+                        )}
+                        {round.median_ttd != null && (
+                          <span>TTD: <span className="text-text-primary">{Number(round.median_ttd).toFixed(1)}s</span></span>
+                        )}
+                        {round.gas_used != null && round.gas_used > 0 && (
+                          <span>Gas: <span className="text-text-muted">{Number(round.gas_used).toLocaleString()}</span></span>
+                        )}
+                        {round.time_to_drain != null && round.time_to_drain > 0 && (
+                          <span>Drain: <span className="text-crisis-red">{Number(round.time_to_drain).toFixed(4)}s</span></span>
+                        )}
+                        {round.payload?.oracle_latency_injection_ms != null && (
+                          <span>Oracle lag: <span className="text-amber-warn">{Number(round.payload.oracle_latency_injection_ms)}ms</span></span>
+                        )}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -318,7 +424,8 @@ function DeFiDetail({ results }) {
             ))}
           </div>
         </Section>
-      )}
+        );
+      })()}
 
       {/* ── Anomaly Log ── */}
       {anomalies.length > 0 && (

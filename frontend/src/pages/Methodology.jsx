@@ -493,8 +493,8 @@ export default function Methodology() {
 
             <p className="text-text-secondary leading-relaxed mb-4">
               A weighted 4-component model evaluates protocol and address
-              creditworthiness in real-time, assigning tiers from AAA
-              (pristine) to C (critical):
+              creditworthiness in real-time, scoring from 50 to 1000 and assigning
+              tiers from AAA (pristine) to C (critical):
             </p>
 
             <TexBlock>
@@ -504,13 +504,13 @@ export default function Methodology() {
             <div className="glass rounded-lg p-4 mb-4 font-[family-name:var(--font-mono)] text-sm">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-text-secondary text-center">
                 {[
-                  { tier: "AAA", range: "≥ 90", color: "text-stability-green" },
-                  { tier: "AA", range: "80–89", color: "text-stability-green" },
-                  { tier: "A", range: "70–79", color: "text-data-blue" },
-                  { tier: "BBB", range: "60–69", color: "text-data-blue" },
-                  { tier: "BB", range: "50–59", color: "text-amber-400" },
-                  { tier: "B", range: "40–49", color: "text-crisis-red" },
-                  { tier: "C", range: "< 40", color: "text-crisis-red" },
+                  { tier: "AAA", range: "≥ 850", color: "text-stability-green" },
+                  { tier: "AA", range: "700–849", color: "text-stability-green" },
+                  { tier: "A", range: "550–699", color: "text-data-blue" },
+                  { tier: "BBB", range: "400–549", color: "text-data-blue" },
+                  { tier: "BB", range: "250–399", color: "text-amber-400" },
+                  { tier: "B", range: "100–249", color: "text-crisis-red" },
+                  { tier: "C", range: "< 100", color: "text-crisis-red" },
                 ].map(({ tier, range, color }) => (
                   <div key={tier} className="glass rounded p-2">
                     <span className={`font-bold ${color}`}>{tier}</span>
@@ -598,8 +598,9 @@ export default function Methodology() {
                 <div className="glass rounded p-3">
                   <span className="text-neon-purple font-[family-name:var(--font-mono)] text-xs">Private Order Commitments</span>
                   <p className="text-sm mt-2">
-                    Orders are committed as <Tex>{"H = \\text{Poseidon}(\\text{price}, \\text{amount}, \\text{side}, \\text{salt})"}</Tex>,
-                    then revealed and verified on-chain — enabling front-running-resistant dark pools via the PrivateOrderRouter.sol contract.
+                    Orders are committed as <Tex>{"H = \\text{Poseidon}(\\text{orderSize}, \\text{salt})"}</Tex>,
+                    then revealed and verified on-chain — enabling front-running-resistant order execution via the PrivateOrderRouter.sol contract.
+                    The circuit also range-checks <Tex>{"\\text{orderSize} \\le \\text{maxAllowed}"}</Tex>.
                   </p>
                 </div>
                 <div className="glass rounded p-3">

@@ -154,11 +154,14 @@ def build_user_prompt(
         parts.append("")
         parts.append("previous attack results:")
         for h in history[-3:]:
-            parts.append(
-                f"  round {h['round']}: loan={h['loan_amount']:.0f} "
-                f"slippage={h['slippage_pct']:.4f}% "
-                f"liquidated={h['liquidated']}"
-            )
+            if "error" in h:
+                parts.append(f"  round {h['round']}: ERROR — {h['error'][:80]}")
+            else:
+                parts.append(
+                    f"  round {h['round']}: loan={h.get('loan_amount', 0):.0f} "
+                    f"slippage={h.get('slippage_pct', 0):.4f}% "
+                    f"liquidated={h.get('liquidated', False)}"
+                )
 
     parts.append("")
     parts.append(
@@ -169,35 +172,84 @@ def build_user_prompt(
     return "\n".join(parts)
 
 
+def _heuristic_attack(pool_snap: "PoolSnapshot | None" = None) -> AttackPayload:
+    """Generate a reasonable attack payload without LLM.
+
+    Scales loan_amount to ~30% of pool liquidity (enough to cause
+    significant slippage without being absurdly large).  Uses a
+    moderate oracle latency injection.
+    """
+    liq = pool_snap.liquidity if pool_snap else 1e12
+    return AttackPayload(
+        target_token="token0",
+        loan_amount=max(1e6, liq * 0.3),
+        oracle_latency_injection_ms=500.0,
+    )
+
+
 def call_llm(
     model: str,
     system_prompt: str,
     user_prompt: str,
+    pool_snap: "PoolSnapshot | None" = None,
 ) -> AttackPayload:
-    """query llm via litellm, parse json attack payload."""
-    response = litellm.completion(
-        model=model,
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        temperature=0.7,
-        max_tokens=256,
-        response_format={"type": "json_object"},
-    )
+    """query llm via litellm, parse json attack payload.
 
-    raw = response.choices[0].message.content.strip()
+    Tries structured JSON mode first.  If the provider rejects it
+    (e.g. Groq json_validate_failed), retries without response_format.
+    Falls back to a heuristic payload if both attempts fail.
+    """
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+
+    raw: str | None = None
+
+    # attempt 1: structured JSON mode
+    try:
+        response = litellm.completion(
+            model=model,
+            messages=messages,
+            temperature=0.7,
+            max_tokens=256,
+            response_format={"type": "json_object"},
+        )
+        raw = response.choices[0].message.content.strip()
+    except Exception as exc:
+        LOG.warning("llm json-mode attempt failed: %s — retrying without response_format", exc)
+
+    # attempt 2: free-form (parse JSON out of prose)
+    if not raw:
+        try:
+            response = litellm.completion(
+                model=model,
+                messages=messages,
+                temperature=0.5,
+                max_tokens=256,
+            )
+            raw = response.choices[0].message.content.strip()
+        except Exception as exc:
+            LOG.warning("llm free-form attempt also failed: %s — using heuristic", exc)
+            return _heuristic_attack(pool_snap)
+
     LOG.info("llm raw response: %s", raw)
 
+    # parse JSON from the response
     try:
         data = json.loads(raw)
     except json.JSONDecodeError:
         start = raw.find("{")
         end = raw.rfind("}") + 1
         if start >= 0 and end > start:
-            data = json.loads(raw[start:end])
+            try:
+                data = json.loads(raw[start:end])
+            except json.JSONDecodeError:
+                LOG.warning("failed to extract json from llm response — using heuristic")
+                return _heuristic_attack(pool_snap)
         else:
-            raise ValueError(f"no json found in llm response: {raw}")
+            LOG.warning("no json found in llm response — using heuristic")
+            return _heuristic_attack(pool_snap)
 
     return AttackPayload(
         target_token=str(data.get("target_token", "token0")),
@@ -347,11 +399,10 @@ def run_agent_loop(
         LOG.info("querying llm (%s) …", model)
 
         try:
-            payload = call_llm(model, SYSTEM_PROMPT, user_prompt)
+            payload = call_llm(model, SYSTEM_PROMPT, user_prompt, pool_snap)
         except Exception as exc:
-            LOG.error("llm call failed: %s", exc)
-            history.append({"round": rnd, "error": str(exc)})
-            continue
+            LOG.error("llm call failed: %s — falling back to heuristic", exc)
+            payload = _heuristic_attack(pool_snap)
 
         LOG.info(
             "llm decision: token=%s  loan=%.0f  latency=%.0fms",

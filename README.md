@@ -16,6 +16,8 @@
 
 A full-stack adversarial simulation platform that stress-tests DeFi protocols against flash-loan exploits, oracle manipulation, and LLM-driven MEV attacks. The engine replays real on-chain data through a Rust-compiled concentrated-liquidity AMM core with multi-tick crossing, triggers on-chain liquidations on a local Anvil blockchain with compound interest accrual and circuit breakers, trains Graph Attention Networks on 283 weeks of historical DeFi topology data to predict contagion cascades, and protects order flow and credit scores with Groth16 zero-knowledge proofs. A full derivatives suite (perpetual futures with funding rates, options with Black-Scholes pricing) extends the on-chain attack surface, while JIT liquidity provision and MEV-Share rebate mechanisms model real-world Ethereum block-building dynamics. A themed PDF report generator with LLM-powered AI Insight commentary (Groq `gpt-oss-20b`) produces institutional-grade audit documents with a companion debug Markdown file from every simulation run.
 
+> **Team LowerTaperFade — Spit Hack 2026**
+
 ---
 
 ## Table of Contents
@@ -67,7 +69,7 @@ A full-stack adversarial simulation platform that stress-tests DeFi protocols ag
 │   ├── Protocol Explorer  sortable table with risk badges (TanStack Table)    │
 │   ├── Benchmarking       side-by-side scenario comparison (pre-computed)     │
 │   ├── Methodology        mathematical foundations (KaTeX rendering)          │
-│   ├── Terminology        42-term DeFi glossary                               │
+│   └── Terminology        41-term DeFi glossary                               │
 │   └── How To Use         simulation parameter guide + preset scenarios       │
 │                                                                              │
 ├────────────────────── HTTP / JSON ───────────────────────────────────────────┤
@@ -86,7 +88,7 @@ A full-stack adversarial simulation platform that stress-tests DeFi protocols ag
 │                                                                              │
 ├──────────────────────────────────────────────────────────────────────────────┤
 │                                                                              │
-│   Simulation Engine (simulation_engine.py — 1,900+ lines)                    │
+│   Simulation Engine (simulation_engine.py)                                    │
 │   ┌─────────────────┐  ┌──────────────────┐  ┌─────────────────────────┐     │
 │   │  Layer 1         │  │  Layer 2          │  │  Layer 3                │     │
 │   │  Wind Tunnel     │  │  Crash Test       │  │  Scoring & Anomalies   │     │
@@ -105,7 +107,7 @@ A full-stack adversarial simulation platform that stress-tests DeFi protocols ag
 │                                                                              │
 ├──────────────────────────────────────────────────────────────────────────────┤
 │                                                                              │
-│   Report Generator (report_generator.py — 1,649 lines)                       │
+│   Report Generator (report_generator.py)                                     │
 │   ├── Themed single-column PDF (Noto Sans TTF, navy/teal palette)            │
 │   ├── 11 numbered sections with LLM-powered AI Insight boxes (Groq)          │
 │   ├── Companion debug Markdown (.md) auto-generated alongside PDF            │
@@ -198,15 +200,15 @@ low-taper-fade/
 │   └── run-simulation.sh        headless simulation run
 │
 ├── backend/
-│   ├── api.py                   FastAPI endpoints (11 routes, inc. PDF report)
-│   ├── simulation_engine.py     dual-layer simulation engine (1,900+ lines)
-│   ├── report_generator.py      themed PDF + Markdown report generator (1,649 lines)
+│   ├── api.py                   FastAPI endpoints (10 routes, inc. PDF report)
+│   ├── simulation_engine.py     dual-layer simulation engine
+│   ├── report_generator.py      themed PDF + Markdown report generator
 │   ├── agentic_attacker.py      LLM-driven adversarial MEV bot
-│   ├── ml_pipeline.py           GAT contagion model training (1,296 lines)
+│   ├── ml_pipeline.py           GAT contagion model training
 │   ├── fraud_detector.py        5-pattern fraud detection engine
 │   ├── credit_scoring.py        dynamic credit/reputation scoring
 │   ├── scoring_engine.py        credit + anomaly detection engine
-│   ├── web3_client.py           Anvil blockchain client (563 lines)
+│   ├── web3_client.py           Anvil blockchain client
 │   ├── zk_prover.py             Groth16 ZK proof generator (order + credit)
 │   ├── download_dexposure.py    DExposure / DeFi Llama data downloader
 │   ├── debug_simulation.py      memory profiling / OOM debug script
@@ -215,7 +217,7 @@ low-taper-fade/
 │   │
 │   ├── encs_rust/               Rust PyO3 AMM extension
 │   │   ├── Cargo.toml           pyo3 0.23, rayon 1.10, rand 0.8
-│   │   └── src/lib.rs           AMMPool struct (868 lines, 18 inline tests)
+│   │   └── src/lib.rs           AMMPool struct (18 inline tests)
 │   │
 │   ├── blockchain/              Foundry project
 │   │   ├── foundry.toml
@@ -256,9 +258,9 @@ low-taper-fade/
 │   │
 │   ├── tests/
 │   │   ├── conftest.py          shared fixtures (swap rows, pool params, web3 mocks)
-│   │   ├── test_simulation_engine.py   18 tests (median, agents, wind tunnel, crash test)
-│   │   ├── test_ml_pipeline.py         12 tests (focal loss, GAT shape, normalization)
-│   │   └── test_new_features.py        22 tests (JIT, MEV, contagion, V3 IL, ZK, API)
+│   │   ├── test_simulation_engine.py   15 tests (median, agents, wind tunnel, crash test)
+│   │   ├── test_ml_pipeline.py         15 tests (focal loss, GAT shape, normalization)
+│   │   └── test_new_features.py        30 tests (JIT, MEV, contagion, V3 IL, ZK, API, governance)
 │   │
 │   ├── data/
 │   │   ├── output/              model checkpoints (contagion_gat.pt, contagion_gcn.pt)
@@ -292,38 +294,41 @@ low-taper-fade/
 
 ## Simulation Engine
 
-The simulation engine (`simulation_engine.py`, 1,900+ lines) runs a three-layer pipeline, orchestrated by `run_simulation()` and tracked via MLflow. It produces a comprehensive metrics dictionary consumed by the API, frontend, and PDF report generator.
+The simulation engine (`simulation_engine.py`) runs a three-layer pipeline, orchestrated by `run_simulation()` and tracked via MLflow. It produces a comprehensive metrics dictionary consumed by the API, frontend, and PDF report generator.
 
 ### Layer 1 — Wind Tunnel (Rust AMM)
 
 Replays historical Uniswap V3 swap events through a **Rust-native `AMMPool`** compiled via PyO3. Each swap computes execution price and slippage using the concentrated-liquidity invariant ($x \cdot y = L^2$) with **multi-tick crossing** via a BTreeMap-indexed tick registry.
 
-- **Data**: Lazy Polars scan of `data_output/uniswap/swaps/*.parquet` (configurable, 1,000–100,000 rows — default 2,000 for fast demo)
+- **Data**: Lazy Polars scan of `data_output/uniswap/swaps/*.parquet` (configurable, 1,000–5,000,000 rows — default 500,000)
 - **Liquidity**: Read from parquet pool metadata; falls back to `DEFAULT_LIQUIDITY = 1e12` when absent
 - **Parallelism**: `multiprocessing.Pool` with configurable worker count
 - **Threshold**: Slippage breaches above `SLIPPAGE_THRESHOLD = 15.0%` are forwarded to Layer 2
-- **Cap**: Breaches are capped at `MAX_LAYER2_BREACHES = 10` to bound on-chain execution time
 - **Event Cap**: Each worker stops after `MAX_EVENTS_PER_WORKER = 20,000` events to prevent memory exhaustion
 - **Worker Auto-Scaling**: Workers are auto-scaled based on dataset size — ≤2K rows → 1 worker, ≤10K → 2, ≤50K → 4 — overriding the user-supplied `num_workers` for small datasets
 - **JIT Liquidity**: `JITLiquidityProvider` injects just-in-time liquidity around large swaps, earning fees and reducing slippage
 - **MEV-Share**: `MEVActor` generates backrun bids via `generate_backrun_bid()` and optionally participates in the MEV-Share rebate protocol
 - **Contagion**: When `network_map.json` is present, inter-protocol edges amplify slippage through contagion cascades
 
-**Rust AMM Core** (`encs_rust/src/lib.rs` — 868 lines):
+**Rust AMM Core** (`encs_rust/src/lib.rs`):
 
 | Method | Description |
 |:---|:---|
-| `AMMPool.new(sqrt_price_x96, tick, liquidity)` | Initialize pool with Uniswap V3 parameters |
-| `AMMPool.new_with_ticks(sqrt_price_x96, tick, liquidity, tick_lower, tick_upper)` | Initialize with explicit concentrated-liquidity tick range |
-| `AMMPool.from_price(price, liquidity)` | Construct from human-readable price |
+| `AMMPool.new(sqrt_price_x96, tick, liquidity, tick_lower?, tick_upper?)` | Initialize pool with Uniswap V3 parameters (optional tick range) |
+| `AMMPool.from_price(price, liquidity, tick_lower?, tick_upper?)` | Construct from human-readable price (optional tick range) |
 | `AMMPool.execute_swap(amount_in, zero_for_one)` | Execute swap with multi-tick crossing, return `(amount_out, exec_price, slippage_pct)` |
 | `AMMPool.simulate_flash_crash(drain_pct, n_sims)` | Monte Carlo flash crash via Rayon parallel threads |
 | `AMMPool.liquidity_depth_curve(n_points, max_frac)` | Generate `(trade_size, amount_out, slippage)` curve |
 | `AMMPool.stress_test_withdrawal(drain_rate, swap, threshold, max_steps)` | Progressive drain until slippage threshold |
-| `AMMPool.impermanent_loss()` | V3 concentrated-liquidity IL using tick-range-aware valuation |
+| `AMMPool.impermanent_loss()` | V2 constant-product IL |
+| `AMMPool.impermanent_loss_v3()` | V3 concentrated-liquidity IL using tick-range-aware valuation |
 | `AMMPool.pool_metrics()` | Current state snapshot as dict |
-| `AMMPool.add_tick_liquidity(tick_index, liquidity_net, liquidity_gross)` | Register a tick in the BTreeMap for multi-tick crossing |
-| `AMMPool.clear_ticks()` | Reset tick registry |
+| `AMMPool.set_tick_liquidity(tick_idx, liquidity_net)` | Register a tick's net liquidity in the BTreeMap for multi-tick crossing |
+| `AMMPool.get_tick_liquidity(tick_idx)` | Query net liquidity at a specific tick index |
+| `AMMPool.seed_tick_map(lower, upper, tick_spacing, total_liquidity)` | Populate tick map with evenly distributed liquidity across a range |
+| `AMMPool.drain_liquidity(fraction)` | Remove a fraction of pool liquidity (simulates withdrawal pressure) |
+| `AMMPool.price()` | Current pool price as human-readable float |
+| `AMMPool.reset()` | Restore pool to its initial state |
 
 **Uniswap V3 Impermanent Loss Formula**:
 
@@ -502,7 +507,7 @@ Proofs are included in the simulation response (`zk_credit_proofs`) and queryabl
 
 ## Machine Learning Pipeline
 
-**Model**: `ContagionGAT` — 3-layer Graph Attention Network (1,296 lines in `ml_pipeline.py`)
+**Model**: `ContagionGAT` — 3-layer Graph Attention Network (`ml_pipeline.py`)
 
 | Parameter | Value |
 |:---|:---|
@@ -512,17 +517,18 @@ Proofs are included in the simulation response (`zk_credit_proofs`) and queryabl
 | Loss function | Focal Loss ($\alpha = 0.75$, $\gamma = 2.0$) |
 | Learning rate | $5 \times 10^{-4}$ with weight decay $10^{-4}$ |
 | Epochs | 300 (early stopping, patience = 40) |
+| Dropout | $p = 0.4$ (halved in final classifier layer) |
 | Train / Val / Test | 70% / 15% / 15% (temporal split) |
 
 **Architecture**:
 
 ```
 Input (14-d features)
-  → GATConv(14, 128, heads=4) → BatchNorm → ELU → Dropout(0.3)
-  → GATConv(512, 128, heads=4) → BatchNorm → ELU → Dropout(0.3) + Residual
-  → GATConv(512, 128, heads=1)  → BatchNorm → ELU
-  → Linear(128, 64) → ReLU → Dropout(0.3)
-  → Linear(64, 32) → ReLU → Dropout(0.3)
+  → GATConv(14, 32×4=128, heads=4) → BatchNorm → ELU → Dropout(0.4)
+  → GATConv(128, 32×4=128, heads=4) → BatchNorm → ELU → Dropout(0.4) + Residual
+  → GATConv(128, 32×4=128, heads=4) → BatchNorm → ELU + Residual
+  → Linear(128, 64) → ReLU → Dropout(0.4)
+  → Linear(64, 32) → ReLU → Dropout(0.2)
   → Linear(32, 2) → output
 ```
 
@@ -538,7 +544,7 @@ Input (14-d features)
 
 ## Fraud Detection
 
-`FraudDetector` (`fraud_detector.py`, 547 lines) implements five detection patterns:
+`FraudDetector` (`fraud_detector.py`) implements five detection patterns:
 
 | Pattern | Method | Signal |
 |:---|:---|:---|
@@ -560,7 +566,7 @@ The summary exposes counts by severity and type, plus the last 50 individual ale
 
 Dual-layer credit scoring system (on-chain + off-chain) with ZK privacy:
 
-**Off-chain** (`credit_scoring.py`, 343 lines):
+**Off-chain** (`credit_scoring.py`):
 
 - Score range: `MIN_SCORE = 50` to `MAX_SCORE = 1000`, starting at `BASE_SCORE = 500`
 - `CreditProfile` tracks: borrows, repayments, late repayments, liquidations, collateral posted/withdrawn, peak/current exposure, interaction count, good interactions
@@ -576,7 +582,7 @@ Dual-layer credit scoring system (on-chain + off-chain) with ZK privacy:
 
 ## Agentic Attacker (LLM-MEV Bot)
 
-`agentic_attacker.py` (471 lines) implements an LLM-driven adversarial agent that iteratively discovers and executes MEV strategies:
+`agentic_attacker.py` implements an LLM-driven adversarial agent that iteratively discovers and executes MEV strategies:
 
 ```
 for round in 1..MAX_ROUNDS:
@@ -597,7 +603,7 @@ for round in 1..MAX_ROUNDS:
 
 ## PDF & Markdown Report Generator
 
-`report_generator.py` (1,649 lines) generates an institutional-grade themed PDF audit report with LLM-powered AI Insight commentary, plus a companion debug Markdown file, from every simulation run. Accessible via `GET /report/pdf`.
+`report_generator.py` generates an institutional-grade themed PDF audit report with LLM-powered AI Insight commentary, plus a companion debug Markdown file, from every simulation run. Accessible via `GET /report/pdf`.
 
 ### Design
 
@@ -672,7 +678,8 @@ Run the full simulation pipeline.
 | `llm_rounds` | `int` | `5` | Number of LLM attack rounds |
 | `pool_price` | `float` | `2000.0` | Initial AMM pool price |
 | `pool_liquidity` | `float` | `1e12` | Initial pool liquidity |
-| `max_rows` | `int` | `2,000` | Max swap events to process (1,000–100,000) |
+| `max_rows` | `int` | `500,000` | Max swap events to process (1,000–5,000,000) |
+| `attack_type` | `str \| null` | `null` | Attack scenario: `flash_loan_drain`, `oracle_manipulation`, `high_liquidity`, `agentic_whale`, `sandwich` |
 
 **Response body** (`SimulationResponse`) — 35+ fields:
 
@@ -712,6 +719,10 @@ Run the full simulation pipeline.
 | `zk_sbt_enabled` | `bool` | Whether ZK-SBT layer was active |
 | `aave_events_ingested` | `int` | Total Aave events used for training |
 | `aave_event_breakdown` | `dict[str,int]` | Per-type Aave event counts (supplies, borrows, repays, liquidations, flash_loans) |
+| `attack_type` | `str` | Attack scenario used (flash_loan_drain, oracle_manipulation, etc.) |
+| `slippage_threshold` | `float` | Effective slippage threshold (%) |
+| `total_value_lost` | `float` | Estimated total value lost (ETH) |
+| `anomalies_count` | `int` | Total anomalies detected |
 
 ### `POST /chat`
 
@@ -751,8 +762,8 @@ Eight-page React SPA with 3D visualizations:
 | `/benchmarking` | **Benchmarking** | Side-by-side scenario comparison with **pre-computed results** (no backend call — instant) |
 | `/methodology` | **Methodology** | Mathematical foundations (KaTeX), AMM invariants, GNN architecture, Black-Scholes pricing, funding rate formulas |
 | `/implementation` | **Implementation** | Live 3D network topology (react-force-graph-3d), system architecture |
-| `/terminology` | **Terminology** | 42-term DeFi glossary with expandable definitions |
-| `/how-to-use` | **How To Use** | Simulation parameter guide + preset attack scenarios (1K–100K rows, default 2K) |
+| `/terminology` | **Terminology** | 41-term DeFi glossary with expandable definitions |
+| `/how-to-use` | **How To Use** | Simulation parameter guide + preset attack scenarios |
 
 ### Simulation Dashboard Panels
 
@@ -860,34 +871,33 @@ The simulation engine includes layered memory safety guards to prevent OOM crash
 
 | Guard | Constant | Value | Effect |
 |:---|:---|:---|:---|
-| **Default Dataset** | `max_rows` default | `2,000` | New default (was 10K). Presets: 1K / 2K / 5K / 10K / 50K / 100K |
+| **Default Dataset** | `max_rows` default | `500,000` | Default for production runs. Frontend presets range from 1K (fast demo) to 5M |
 | **Event Cap Per Worker** | `MAX_EVENTS_PER_WORKER` | `20,000` | Each multiprocessing worker stops producing events after this limit, preventing unbounded list growth |
 | **Worker Auto-Scaling** | — | Based on `max_rows` | ≤2K → 1 worker, ≤10K → 2, ≤50K → 4. Overrides `num_workers` for small datasets to avoid multiprocessing overhead |
 | **Post-Processing Cap** | `MAX_POST_PROCESS_EVENTS` | `10,000` | Fraud detection and anomaly analysis receive stride-sampled events (every Nth) to cap memory while preserving temporal distribution |
-| **Aave Ingestion Cap** | `.head(10_000)` | `10,000` per type | Aave supplies, borrows, repays, liquidations, and flash loans each capped at 10K rows (was 50K) during ingestion |
-| **Layer 2 Breach Cap** | `MAX_LAYER2_BREACHES` | `10` | Maximum on-chain crash test executions to bound Anvil interaction time |
+| **Aave Ingestion Cap** | `.head(10_000)` | `10,000` per type | Aave supplies, borrows, repays, liquidations, and flash loans each capped at 10K rows during ingestion |
 | **Benchmarking** | Pre-computed | — | Benchmarking page uses hardcoded results — no backend simulation calls, renders instantly |
 
 **Recommended presets for different hardware**:
 
 | RAM | Suggested `max_rows` | Expected Time |
 |:---|:---|:---|
-| 8 GB | 1K–2K | ~5–15s |
-| 16 GB | 5K–10K | ~20–60s |
-| 32 GB+ | 50K–100K | ~2–5 min |
+| 8 GB | 1K–5K | ~5–20s |
+| 16 GB | 10K–50K | ~30–90s |
+| 32 GB+ | 100K–500K | ~3–10 min |
 
 ---
 
 ## Running Tests
 
 ```bash
-# All tests (71 Solidity + 52 Python + 18 Rust = 141 total)
+# All tests (71 Solidity + 60 Python + 18 Rust = 149 total)
 ./scripts/run-tests.sh
 
 # Solidity (71 tests)
 cd backend/blockchain && forge test -vv
 
-# Python (52 tests)
+# Python (60 tests)
 cd backend && conda run -n rust_eze_sim python -m pytest tests/ -v
 
 # Rust (18 tests)
@@ -905,10 +915,12 @@ cd backend && conda run -n rust_eze_sim python zk_prover.py
 | `PerpetualFutures.t.sol` | 15+ | Position open/close, funding rate, mark price, liquidation, leverage limits |
 | `OptionsVault.t.sol` | 15+ | Black-Scholes pricing, delta, settlement, call/put parity, volatility |
 | `IdentityRegistry.t.sol` | 8 | RBAC, KYC, role assignment, multi-role management |
-| `test_simulation_engine.py` | 18 | Median, wind tunnel, crash test, agent behavior, scoring |
-| `test_ml_pipeline.py` | 12 | Focal loss, GAT shape, normalization, temporal split |
-| `test_new_features.py` | 22 | JIT (5), MEV-Share (4), contagion (4), V3 IL (4), ZK (3), API model (2) |
+| `test_simulation_engine.py` | 15 | Median, wind tunnel, crash test, agent behavior, scoring |
+| `test_ml_pipeline.py` | 15 | Focal loss, GAT shape, normalization, temporal split |
+| `test_new_features.py` | 30 | JIT, MEV-Share, contagion, V3 IL, ZK, API, governance, L2 downtime |
 | `lib.rs` (inline) | 18 | Swap execution, slippage, flash crash, V3 IL, tick crossing |
+
+**Total**: 71 Solidity + 60 Python + 18 Rust = **149 tests**
 
 ---
 
@@ -949,6 +961,10 @@ Complete reference for the simulation metrics dictionary consumed by the PDF rep
 | `llm_agent_rounds` | `list[dict]\|null` | Per-round: agent, action, order_amount, reasoning | — |
 | `ai_models_used` | `list[str]` | Model names/descriptions | — |
 | `zk_sbt_enabled` | `bool` | Whether ZK-SBT proofs were generated | `true` |
+| `attack_type` | `str` | Attack scenario used | `"flash_loan_drain"` |
+| `slippage_threshold` | `float` | Effective slippage threshold (%) | `15.0` |
+| `total_value_lost` | `float` | Estimated total value lost (ETH) | `2.5` |
+| `anomalies_count` | `int` | Total anomalies detected | `8` |
 
 ---
 
