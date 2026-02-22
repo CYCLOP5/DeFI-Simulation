@@ -306,7 +306,7 @@ export default function Landing() {
             Rust-eze v1.0 — DeFi Risk & Liquidity Simulation Lab
           </span>
           <span className="text-xs text-text-muted">
-            Built for DataHack 2026 &middot; Team LowerTaperFade
+            Built for Spit Hack 2026 &middot; Team LowerTaperFade
           </span>
         </div>
       </footer>
