@@ -205,6 +205,9 @@ class SimulationResponse(BaseModel):
     # ── ZK-SBT privacy layer ─────────────────────────────────────────
     zk_sbt_enabled: bool = False
 
+    # ── total value lost (aggregate losses KPI) ──────────────────────
+    total_value_lost: float = 0.0
+
     # ── attack scenario metadata ──────────────────────────────────────
     attack_type: str = "default"
     slippage_threshold: float = 15.0
@@ -524,6 +527,7 @@ async def simulate(req: SimulationRequest):
         zk_sbt_enabled=metrics.get("zk_sbt_enabled", False),
         aave_events_ingested=int(metrics.get("aave_events_ingested", 0)),
         aave_event_breakdown=metrics.get("aave_event_breakdown", {}),
+        total_value_lost=metrics.get("total_value_lost", 0.0),
         attack_type=metrics.get("attack_type", "default"),
         slippage_threshold=metrics.get("slippage_threshold", 15.0),
     )

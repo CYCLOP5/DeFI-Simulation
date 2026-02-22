@@ -154,6 +154,7 @@ function DeFiDetail({ results }) {
           <StatCard label="Time-to-Drain" value={`${(results.time_to_drain ?? 0).toFixed(1)}s`} icon={TrendingDown} color="text-amber-warn" />
           <StatCard label="Total Gas" value={(results.total_gas ?? 0).toLocaleString()} icon={Flame} color="text-text-secondary" />
           <StatCard label="IL (V3)" value={`${(results.impermanent_loss_sign ?? "loss") === "loss" ? "−" : ""}${(results.impermanent_loss_pct ?? 0).toFixed(4)}%`} icon={TrendingDown} color="text-neon-purple" />
+          <StatCard label="Total Value Lost" value={(() => { const v = results.total_value_lost ?? 0; if (v >= 1e6) return `$${(v/1e6).toFixed(2)}M`; if (v >= 1e3) return `$${(v/1e3).toFixed(1)}K`; return `$${v.toFixed(2)}`; })()} icon={DollarSign} color="text-crisis-red" />
         </div>
 
         {/* Advanced metrics row */}

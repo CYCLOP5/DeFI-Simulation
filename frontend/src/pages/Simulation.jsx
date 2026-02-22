@@ -772,7 +772,7 @@ export default function Simulation() {
               {/* ── Row 1: Core KPIs + Cascade Badges + Actions ── */}
               <div className="px-4 py-3 flex items-center gap-3 flex-wrap">
                 {/* 4 Core KPI cards */}
-                <div className="grid grid-cols-4 gap-2 flex-1 min-w-[400px]">
+                <div className="grid grid-cols-5 gap-2 flex-1 min-w-[500px]">
                   <div className={(results.time_to_drain ?? 0) < 5 ? 'ring-1 ring-amber-warn/60 animate-pulse rounded-xl' : ''}
                        title="Time for attacker to drain pool to slippage threshold">
                     <MetricCard
@@ -811,6 +811,20 @@ export default function Simulation() {
                     prefix=""
                     suffix=""
                     color="text-amber-warn"
+                  />
+                  <MetricCard
+                    label="\uD83D\uDCB8 Value Lost"
+                    value={(() => {
+                      const v = results.total_value_lost ?? 0;
+                      if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`;
+                      if (v >= 1_000) return `$${(v / 1_000).toFixed(1)}K`;
+                      return `$${v.toFixed(2)}`;
+                    })()}
+                    delta={prevResults ? (results.total_value_lost - (prevResults.total_value_lost ?? 0)) : 0}
+                    reversed={true}
+                    prefix=""
+                    suffix=""
+                    color={(results.total_value_lost ?? 0) > 0 ? "text-crisis-red" : "text-stability-green"}
                   />
                 </div>
 

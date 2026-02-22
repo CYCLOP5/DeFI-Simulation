@@ -1845,6 +1845,29 @@ def run_simulation(
         })
         LOG.info("governance: %d attack vectors modeled", len(governance_attack_results))
 
+    # ── total value lost computation ───────────────────────────────────
+    # aggregate all quantifiable losses into a single USD figure.
+    # components:
+    #   1. bad debt (ETH → USD via pool_price)
+    #   2. impermanent loss (% of pooled liquidity in USD terms)
+    #   3. sequencer-cascade amplified bad debt (ETH → USD)
+    # pool_price is the seeded ETH/USD price (default 2000.0)
+    eth_usd = pool_price or 2000.0
+    # 1) direct bad debt from failed liquidations
+    bad_debt_usd = total_bad_debt * eth_usd
+    # 2) IL: approximate LP position value as pool_liquidity / 1e6 USD
+    #    (Uniswap v3 liquidity units are sqrt-price-space; a rough
+    #    conversion: position_value ≈ L * 2 * sqrt(P) / 2^96 but for
+    #    display purposes we use the pool's notional depth).
+    #    scale by il_pct to get actual loss.
+    pool_notional_usd = pool_params["liquidity"] / 1e6  # rough USD equiv
+    il_loss_usd = pool_notional_usd * (il_pct / 100.0) if il_pct > 0 else 0.0
+    # 3) sequencer-cascade amplified bad debt
+    seq_bad_debt_usd = sum(
+        ev.get("estimated_bad_debt", 0.0) for ev in sequencer_downtime_events
+    ) * eth_usd
+    total_value_lost = bad_debt_usd + il_loss_usd + seq_bad_debt_usd
+
     metrics = {
         "max_slippage":      max_slippage,
         "mean_slippage":     mean_slippage,
@@ -1853,6 +1876,7 @@ def run_simulation(
         "total_liquidated":  float(total_liquidated),
         "time_to_drain":     median_ttd,
         "total_gas":         float(total_gas),
+        "total_value_lost":  total_value_lost,
         "layer1_seconds":    t_layer1,
         "layer2_seconds":    t_layer2,
         "fraud_summary":     fraud_summary,
